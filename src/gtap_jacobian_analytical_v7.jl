@@ -15,9 +15,7 @@ using SparseArrays
 
 Construct the GTAPv7 Jacobian matrix analytically (no AD / finite differences).
 """
-function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C;
-                               ep::Union{Nothing,ElecPowerConfig}=nothing,
-                               epd::Union{Nothing,ElecPowerDerived}=nothing)
+function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     nC=length(s.COMM); nA=length(s.ACTS); nR=length(s.REG)
     nE=length(s.ENDW); nM=length(s.MARG)
     nEM=length(s.ENDWM); nES=length(s.ENDWS); nEF=length(s.ENDWF)
@@ -130,10 +128,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C;
     end   # en === nothing (E_qint, E_qva)
 
     # E_qfa (nC,nA,nR): qfa + afa - qint + ESUBC*(pfa - afa - pint) = 0
-    # With GTAP-Power: electricity sub-sectors use the 3-level CES nest.
-    if en !== nothing
-        # handled in the energy block below
-    elseif ep === nothing
+    if en === nothing        # otherwise handled in the energy block below
         for c in 1:nC, a in 1:nA, r in 1:nR
             row = er(:E_qfa, car(c,a,r))
             e   = d.ESUBC[a,r]
@@ -142,40 +137,6 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C;
             ae!(row, :qint, ar(a,r),    -1.0)
             ae!(row, :pfa,  car(c,a,r),  e)
             ae!(row, :pint, ar(a,r),    -e)
-        end
-    else
-        for c in 1:nC, a in 1:nA, r in 1:nR
-            row = er(:E_qfa, car(c,a,r))
-            e   = d.ESUBC[a,r]
-
-            if epd.is_bl[c] || epd.is_pk[c] || epd.is_td[c]
-                # Electricity sub-sector: 3-level CES nest
-                σ = epd.is_bl[c] ? ep.sigma_bl : epd.is_pk[c] ? ep.sigma_pk : 0.0
-                wself_bl = epd.is_bl[c] ? epd.WEBL[c,a,r] : 0.0
-                wself_pk = epd.is_pk[c] ? epd.WEPK[c,a,r] : 0.0
-
-                ae!(row, :qfa,  car(c,a,r),  1.0)
-                ae!(row, :qint, ar(a,r),     -1.0)
-                ae!(row, :pint, ar(a,r),     -e)
-
-                # pfa and afa for all electricity commodities
-                for k in epd.idx_all
-                    wk = epd.WELY[k,a,r]
-                    # second-level weight for within-nest substitution
-                    w2 = epd.is_bl[c] ? epd.WEBL[k,a,r] : epd.is_pk[c] ? epd.WEPK[k,a,r] : 0.0
-                    pfa_coeff = e*wk + (k==c ? σ : 0.0) - σ*w2
-                    afa_coeff = -pfa_coeff + (k==c ? 1.0 : 0.0)
-                    pfa_coeff != 0.0 && ae!(row, :pfa, car(k,a,r), pfa_coeff)
-                    afa_coeff != 0.0 && ae!(row, :afa, car(k,a,r), afa_coeff)
-                end
-            else
-                # Standard non-electricity commodity: unchanged
-                ae!(row, :qfa,  car(c,a,r),  1.0)
-                ae!(row, :afa,  car(c,a,r),  1.0 - e)
-                ae!(row, :qint, ar(a,r),    -1.0)
-                ae!(row, :pfa,  car(c,a,r),  e)
-                ae!(row, :pint, ar(a,r),    -e)
-            end
         end
     end
 

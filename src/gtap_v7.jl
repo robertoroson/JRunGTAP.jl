@@ -513,9 +513,7 @@ end
 Evaluate all GTAPv7 core equation residuals.
 Returns Dict mapping equation name → residual array (zero at solution).
 """
-function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C,
-                           ep::Union{Nothing,ElecPowerConfig}=nothing,
-                           epd::Union{Nothing,ElecPowerDerived}=nothing)
+function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
     nC  = length(s.COMM);   nA  = length(s.ACTS);   nR  = length(s.REG)
     nM  = length(s.MARG);   nE  = length(s.ENDW)
     nEM = length(s.ENDWM);  nES = length(s.ENDWS);  nEF = length(s.ENDWF)
@@ -561,49 +559,9 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C,
                  for a in 1:nA, r in 1:nR]
 
     # E_qfa: composite intermediate demand for c by act. a (second level, ESUBC)
-    # With GTAP-Power: electricity sub-sectors use a 3-level CES nest instead.
-    if ep === nothing
-        R[:E_qfa] = [v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
-                     d.ESUBC[a,r]*(v.pfa[c,a,r] - v.afa[c,a,r] - v.pint[a,r])
-                     for c in 1:nC, a in 1:nA, r in 1:nR]
-    else
-        qfa_arr = Array{Float64,3}(undef, nC, nA, nR)
-        for a in 1:nA, r in 1:nR
-            # Composite electricity effective price:
-            #   pfa_ely_eff[a,r] = Σ_{k∈ELEC_ALL} WELY[k,a,r] * (pfa[k] - afa[k])
-            pfa_ely_eff = sum(epd.WELY[k,a,r] * (v.pfa[k,a,r] - v.afa[k,a,r])
-                              for k in epd.idx_all; init=0.0)
-            # Base-load CES price index
-            pfa_ebl_eff = sum(epd.WEBL[k,a,r] * (v.pfa[k,a,r] - v.afa[k,a,r])
-                              for k in epd.idx_bl; init=0.0)
-            # Peak-load CES price index
-            pfa_epl_eff = sum(epd.WEPK[k,a,r] * (v.pfa[k,a,r] - v.afa[k,a,r])
-                              for k in epd.idx_pk; init=0.0)
-            # Top-nest term: ESUBC substitution between composite ely and other intermediates
-            top_nest = d.ESUBC[a,r] * (pfa_ely_eff - v.pint[a,r])
-
-            for c in 1:nC
-                pfa_eff_c = v.pfa[c,a,r] - v.afa[c,a,r]
-                if epd.is_bl[c]
-                    # Base-load: CES nest within base-load technologies
-                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
-                                     top_nest + ep.sigma_bl*(pfa_eff_c - pfa_ebl_eff)
-                elseif epd.is_pk[c]
-                    # Peak-load: CES nest within peak-load technologies
-                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
-                                     top_nest + ep.sigma_pk*(pfa_eff_c - pfa_epl_eff)
-                elseif epd.is_td[c]
-                    # T&D: Leontief with generation (no substitution within nest)
-                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] + top_nest
-                else
-                    # Standard non-electricity commodity: unchanged ESUBC
-                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
-                                     d.ESUBC[a,r]*(pfa_eff_c - v.pint[a,r])
-                end
-            end
-        end
-        R[:E_qfa] = qfa_arr
-    end
+    R[:E_qfa] = [v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
+                 d.ESUBC[a,r]*(v.pfa[c,a,r] - v.afa[c,a,r] - v.pint[a,r])
+                 for c in 1:nC, a in 1:nA, r in 1:nR]
 
     # E_pint: price of composite intermediate inputs
     R[:E_pint] = [v.pint[a,r] - sum(C.INTSHR[c,a,r]*(v.pfa[c,a,r]-v.afa[c,a,r])

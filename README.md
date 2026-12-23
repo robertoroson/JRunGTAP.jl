@@ -1,6 +1,6 @@
 # JRunGTAP
 
-A Julia reimplementation of the **GEMPACK/RunGTAP** workflow for the standard **GTAP CGE model**, supporting both **version 6.2** (the traditional model) and **version 7** (Corong et al. 2017).
+A Julia reimplementation of the **GEMPACK/RunGTAP** workflow for the standard **GTAP CGE model**, supporting **version 6.2** (the traditional model), **version 7** (Corong et al. 2017) and the **GTAP-Power** variant of version 7 with energy and electricity nests.
 
 The models are described in:
 - Hertel & Tsigas (1997), "Structure of the Standard GTAP Model", Ch. 2 in Hertel (ed.) *Global Trade Analysis*, Cambridge University Press. *(v6.2)*
@@ -11,14 +11,14 @@ The models are described in:
 
 ## Features
 
-- Supports **GTAP model v6.2 and v7** — select via `model = v62` or `model = v7` in the config file.
+- Three models: **GTAP v6.2** (`model = v62`), **GTAP v7** (`model = v7`) and **GTAP-Power** (`model = v7` with Power data, detected automatically — see [GTAP-Power](#gtap-power)).
 - Reads data directly from a **GTAPAgg3** zip archive (`.har` files).
 - Four solution methods:
   - **Johansen** — single linearisation step (fast; accurate for small shocks).
   - **Euler** — multi-step, rebuilds the Jacobian at each sub-step (1st-order accuracy).
-  - **Gragg** — modified midpoint method (2nd-order accuracy; ~2× the cost of Euler).
+  - **Gragg** — midpoint method (2nd-order accuracy; ~2× the cost of Euler).
   - **Gragg + Richardson extrapolation** — automatic when `steps` is a multiple of 3 and ≥ 6; runs three Gragg passes at [n, 2n, 3n] steps and extrapolates h²→0 (polynomial order 2, substantially higher effective accuracy).
-- **LU factorization reuse** — in Euler and Gragg, the Jacobian is factorized once at the first sub-step and reused as a preconditioner for all subsequent steps via one round of iterative refinement. The Jacobian is still rebuilt analytically at each step; only the factorization is amortized. For a Gragg/6 run with Richardson extrapolation (3 passes × 6 steps × 2 solves each = 36 solves), this reduces LU factorizations from 36 to 3.
+- **LU factorization reuse** — in Euler and Gragg, the Jacobian is factorized at the first sub-step and reused as a preconditioner for later ones, iterating until each linear solve has converged. The Jacobian is still rebuilt at each step; if the iterations fail to converge, the matrix is factorized again.
 - Flexible **closure** via variable swaps in the experiment config file — supports all standard closures from Burfisher (2021) Table ME 3.4.
 - Exports results to **CSV** — all endogenous variables plus derived reporting aggregates (GDP, trade value indices, terms of trade, factor price ratios, equivalent variation, etc.) for both v6.2 and v7, matching the RunGTAP Results tab output.
 - On-screen summary with a **regional welfare table** (utility, income, CPI, equivalent variation in million USD), swapped-in variable values, and validation checks (Walras' law, income–expenditure balance, factor market clearing). Multi-dimensional variables (quantities, prices, trade flows) are not printed — use `get_result` / `get_result_v7` or the CSV export for those.
@@ -41,7 +41,7 @@ Version 7 introduces several key model extensions relative to v6.2:
 | `Project.toml` | Julia package manifest (`JRunGTAP v0.1.0`; only external dep: PyCall) |
 | `RunGTAP.jl` / `jrungtap.jl` | Backward-compat shims — activate the package env and re-export via `using JRunGTAP` |
 | `templates/template.cfg` | Template experiment config file with documentation |
-| `templates/variables.txt` | Reference list of all endogenous and exogenous variables (v6.2) |
+| `templates/variables.txt` | Reference list of all endogenous and exogenous variables (v6.2 and v7) |
 | **`src/`** | |
 | `src/JRunGTAP.jl` | Module entry point — includes all sub-files, declares exports |
 | `src/RunGTAP_core.jl` | Solver, runners, result accessors, interactive runner |
@@ -50,7 +50,7 @@ Version 7 introduces several key model extensions relative to v6.2:
 | `src/gtap_pack.jl` | Pack/unpack the endogenous variable vector; `F_core` residual function |
 | `src/gtap_analytical.jl` | Analytical sparse Jacobian builder (`build_A_analytical`) |
 | `src/gtap_euler.jl` | Level-update for multi-step Euler/Gragg integration (v6.2) |
-| `src/load_gtapAgg3.jl` | HAR file loader for GTAPAgg3 v6.2 zip archives |
+| `src/load_gtapAgg3.jl` | HAR file loader for GTAPAgg3 zip archives (v6.2 model) |
 | **v7 model** | |
 | `src/gtap_v7.jl` | Sets, data structs, derived coefficients, equation residuals (v7) |
 | `src/gtap_pack_v7.jl` | Pack/unpack for v7; `F_core_v7` residual function |
@@ -58,6 +58,8 @@ Version 7 introduces several key model extensions relative to v6.2:
 | `src/gtap_jacobian_analytical_v7.jl` | Direct analytical Jacobian builder for v7 (< 1 s; used by default) |
 | `src/gtap_euler_v7.jl` | Level-update for multi-step integration (v7) |
 | `src/load_gtapAgg3_v7.jl` | HAR file loader for GTAPv7 zip archives |
+| `src/gtap_energy_v7.jl` | GTAP-Power: energy and electricity nests in production |
+| `src/gtap_energy_demand_v7.jl` | GTAP-Power: energy and electricity nests in final demand |
 | **Shared** | |
 | `src/gtap_solver.jl` | Solution accessor (`get_variable`) |
 | `src/gtap_names.jl` | Name-to-index resolution; config parser (shared) |
@@ -120,6 +122,8 @@ JRunGTAP reads data from a **GTAPAgg3** zip archive. This archive is produced by
 - `basedata.har` — benchmark flow data
 - `default.prm` — elasticity parameters
 
+Both loaders read the version 7 GTAPAgg3 format (headers such as `VDFB`, `VDPB`, `EVFB`); the v6.2 model maps these data onto its own structure. GTAP-Power additionally needs the Power headers described under [GTAP-Power](#gtap-power).
+
 GTAP data are proprietary and distributed separately by the [GTAP Center](https://www.gtap.agecon.purdue.edu/).
 
 ---
@@ -132,8 +136,10 @@ run_gtap_interactive()
 ```
 
 The interactive runner will prompt you for:
-1. The path to your GTAPAgg3 zip file.
-2. The name of an experiment (reads `<name>.cfg`, writes `<name>.csv`).
+1. The path to your GTAPAgg3 zip file. It is asked on every run; from the second run on, pressing Enter keeps the last one.
+2. The name of an experiment (reads `<name>.cfg`, `.cmf` or `.exp`, writes `<name>.csv`).
+
+Each run prints the model being solved (`GTAP v6.2`, `GTAP v7 (standard)` or `GTAP v7 Power`). A `.cfg` file without a `model` line runs v6.2; `.cmf` and `.exp` files default to v7.
 
 > **Backward compatibility:** `include("RunGTAP.jl")` and `include("jrungtap.jl")` still work as before — they activate the package environment and load `JRunGTAP` for you.
 
@@ -144,6 +150,9 @@ The interactive runner will prompt you for:
 Each experiment is described by a plain-text `.cfg` file. Copy and edit `template.cfg`:
 
 ```
+# Model version
+model  = v7           # v62 (default in .cfg files) | v7
+
 # Method and accuracy
 method = euler        # johansen | euler | gragg
 steps  = 10           # number of sub-steps (euler and gragg only)
@@ -160,6 +169,21 @@ shock  tm[rice, Japan] = 50.0       # 50 pp tariff on rice imports into Japan
 
 Variable names, index conventions, and available closure swaps are documented in `variables.txt` and in the sections below.
 
+A multi-step solution applies the stated percentage change once: each sub-step takes an equal share of the change in levels, as GEMPACK does.
+
+In v6.2, output technical change is shocked with `ao`. The numeraire is `pfactwld`, and `walraslack` is endogenous (it should solve to zero).
+
+---
+
+## GTAP-Power
+
+GTAP-Power is not a separate setting. With `model = v7`, the loader switches on the energy and electricity nests when the data contain all of the headers `ELYF`, `EBLF`, `EPLF`, `EGNF` and `EFEN`, and prints `GTAPv7-E / GTAP-Power energy nests activated`. The formulation follows RunGTAP's GTAPv7-E + Power model (`gtapv7-ep.tab`), with nests in production and in private, government and investment demand.
+
+- With only some of those headers, a warning names the missing ones and the data are loaded as standard v7 (which fails if the parameters are shaped for Power).
+- Power data run as v6.2 stop with an error.
+- The investment electricity nests are Leontief, reproducing the behaviour of `gtapv7-ep.tab`.
+- Carbon taxes and CO2 accounting are not implemented.
+
 ---
 
 ## Technology shocks (v7)
@@ -174,7 +198,7 @@ In GTAP v7 the technology variables `afe`, `ao`, `ava`, `af`, and `aint` are **e
 | `af[c, a, r]` | `afcom[c] + afsec[a] + afreg[r] + afall[c,a,r]` | `afall` |
 | `aint[a, r]` | `aintsec[a] + aintreg[r] + aintall[a,r]` | `aintall` |
 
-**You do not need to know this.** JRunGTAP transparently maps the user-friendly name to the correct exogenous field. Write shocks and swaps using the short name:
+**You do not need to know this.** JRunGTAP transparently maps the user-friendly name to the correct exogenous field. Shocks and swaps accept either the short name or the RunGTAP name (`aoall`, `afall`, `aosec`, …):
 
 ```
 shock  afe[Capital, ACTS, Taiwan]    = -5.0   # 5% capital productivity decline in all Taiwan sectors
@@ -196,7 +220,7 @@ swap  qint[Computer, Taiwan]  <-> aint[Computer, Taiwan]   # fix intermediates, 
 
 The set `ACTS` expands to all activities. Named elements, model sets, and user-defined sets all work as in any other shock or swap.
 
-> **Background**: in v6.2 these variables were exogenous and could be shocked and swapped directly. In v7 the decomposition allows independent control of sector-neutral, region-neutral, and fully-specific tech change; only the `*all` component (the fully-specific shifter) is exogenous in the standard closure.
+> **Background**: in v6.2 these variables were exogenous and could be shocked and swapped directly. In v7 the decomposition allows independent control of sector-neutral, region-neutral, and fully-specific tech change. All these components are exogenous; the short name refers to the `*all` one.
 
 ---
 
@@ -301,8 +325,10 @@ export_results(sol, "myexp.csv")
 |---|---|---|---|---|
 | Johansen | `johansen` | — | O(shock) | 1 (total) |
 | Euler | `euler` | N | O(1/N) | N |
-| Gragg (modified midpoint) | `gragg` | N | O(1/N²) | 2N |
+| Gragg (midpoint) | `gragg` | N | O(1/N²) | 2N |
 | Gragg + Richardson | `gragg` | 6, 9, 12, … | O(1/N⁴)+ | 2(n+2n+3n)=12n |
+
+This Gragg option is a midpoint scheme, not GEMPACK's modified midpoint, so its results differ somewhat from RunGTAP's Gragg. Use Euler when you want to compare with RunGTAP step for step.
 
 **Richardson extrapolation** is activated automatically when `steps` is a multiple of 3 and ≥ 6. The solver runs three Gragg passes at n, 2n, and 3n sub-steps (where n = steps/3) and combines them via barycentric Lagrange interpolation in 1/n² to eliminate the leading O(h²) error term. With `steps = 6` (passes at 2, 4, 6 steps) the result is generally more accurate than plain Gragg with `steps = 12`.
 
@@ -310,7 +336,7 @@ For small shocks (< 5 pp), Johansen is adequate. For large shocks, `gragg` with 
 
 ### v7 Jacobian: direct analytical builder
 
-The default Jacobian builder (`gtap_jacobian_analytical_v7.jl`) constructs the GTAPv7 system matrix analytically by reading each coefficient directly from the data. Build time is under 1 second for any dataset size. The result is cached to disk next to the data zip and reused on subsequent runs.
+The default Jacobian builder (`gtap_jacobian_analytical_v7.jl`) constructs the GTAPv7 system matrix analytically by reading each coefficient directly from the data. A build takes about a second or less for typical aggregations; the matrix is kept in memory for the session.
 
 `gtap_analytical_v7.jl` provides an alternative builder that caches the sparsity pattern on the first call and subsequently uses **greedy column colouring** with compressed finite differences. Columns that share no common row are probed simultaneously in a single residual evaluation. Because the model is exactly linear in percentage changes, compressed FD is numerically exact. Typical GTAP datasets reach 20–50 colour groups, giving a 2000–5000× speedup over column-by-column probing for subsequent Euler/Gragg sub-steps.
 
@@ -318,17 +344,19 @@ The default Jacobian builder (`gtap_jacobian_analytical_v7.jl`) constructs the G
 
 ## Validation against RunGTAP
 
-JRunGTAP results have been compared against **RunGTAP 3.75** (GEMPACK) on a standard swap experiment:
+Results were compared with the GEMPACK executables of **RunGTAP 3.75** on the same data, shocks and closure.
 
-**Experiment TwC1** — `qxw[Computer, Taiwan] <-> ao[Computer, Taiwan]`, `fix_at = -5.0`  
-Dataset: `GTAP12_15x15x17.zip` (15 sectors × 17 regions, matching RunGTAP's aggregation)
-
-| Variable | JRunGTAP Gragg/6 | RunGTAP (GEMPACK) | Difference |
+| Model | RunGTAP model | Tests | Agreement |
 |---|---|---|---|
-| `qxw[Computer, Taiwan]` | −5.00 | −5.00 | 0.00 (swap target, exact) |
-| `qo[Computer, Taiwan]` | −4.74 | −4.84 | ~2% relative |
+| v6.2 | `gtap.exe` | Johansen single shocks; 6-step Euler, combined shocks (v6 elasticities) | about 2e-6 |
+| v7 | `gtapv7.exe` | Johansen and 6-step Euler, combined shocks | about 2e-6 |
+| GTAP-Power | `GTAPV7-ep.exe` | Johansen single shocks and Euler | close agreement on core variables |
 
-The ~2% gap in `qo` is the expected **linearisation error** from 6-step Gragg integration. Cross-sector spillovers (all other Taiwan sectors positive, rest-of-world small negative) are qualitatively and quantitatively consistent with RunGTAP.
+Differences are in percentage points. Known exceptions:
+
+- variables attached to zero flows (inactive cells) can differ;
+- in multi-step v7 solutions, some derived reporting aggregates are approximate, and `pxwwld` is not computed;
+- Gragg results differ by a few percent (see [Solution methods](#solution-methods)).
 
 ---
 

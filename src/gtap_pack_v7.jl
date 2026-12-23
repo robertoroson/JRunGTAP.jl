@@ -425,11 +425,9 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # Combined residual function (for solver and Jacobian)
 # ─────────────────────────────────────────────────────────────────────────────
-function F_core_v7(x_endo::AbstractVector, exog, d::GTAPDataV7, s::GTAPSetsV7, C;
-                   ep::Union{Nothing,ElecPowerConfig}=nothing,
-                   epd::Union{Nothing,ElecPowerDerived}=nothing)
+function F_core_v7(x_endo::AbstractVector, exog, d::GTAPDataV7, s::GTAPSetsV7, C)
     v = unpack_endo_v7(x_endo, exog, s)
-    R = gtap_v7_residuals(v, d, s, C, ep, epd)
+    R = gtap_v7_residuals(v, d, s, C)
     pack_residuals_core_v7(R, s)
 end
 

@@ -112,6 +112,8 @@ EV_mn_USD     (R)       equivalent variation in million USD at benchmark prices
 ── Equilibrium / Walras ──────────────────────────────────────────────────────
 walras_sup    (1)       global savings supply (Walras law check)
 walras_dem    (1)       global investment demand (Walras law check)
+walraslack    (1)       Walras residual: global savings minus investment (solves to 0)
+pfactor       (R)       regional factor price index
 
 ── EXOGENOUS VARIABLES ───────────────────────────────────────────────────────
 
@@ -169,7 +171,6 @@ psaveslack    (R)       savings price slack (relaxes savings market)
 cgdslack      (R)       investment quantity slack (relaxes investment identity)
 endwslack     (E,R)     endowment market slack (relaxes factor market clearing)
 profitslack   (P,R)     zero-profit slack (relaxes goods market clearing)
-walraslack    (1)       global savings-investment slack (Walras residual)
 incomeslack   (R)       regional income identity slack
 
 ── COMMON CLOSURE SWAPS (v6.2) ───────────────────────────────────────────────
