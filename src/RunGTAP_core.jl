@@ -286,6 +286,7 @@ function run_gtap_v7(exp::GTAPExperiment, zippath::String;
                (exp.steps >= 6 && exp.steps % 3 == 0) ?
                    let n = exp.steps ÷ 3; "Gragg Richardson [$n,$(2n),$(3n)]" end :
                    "Gragg ($(exp.steps) steps)"
+    println("  Model  : ", s.energy === nothing ? "GTAP v7 (standard)" : "GTAP v7 Power (energy and electricity nests)")
     println("  Method : $meth_str")
     isempty(exp.swaps)  || println("  Swaps  : $(length(exp.swaps))")
     isempty(exp.shocks) || for (k,v) in sort(collect(exp.shocks))
@@ -650,6 +651,7 @@ function run_gtap(exp::GTAPExperiment; rebuild_jacobian = false)
                (exp.steps >= 6 && exp.steps % 3 == 0) ?
                    let n = exp.steps ÷ 3; "Gragg Richardson [$n,$(2n),$(3n)]" end :
                    "Gragg ($(exp.steps) steps)"
+    println("  Model  : GTAP v6.2")
     println("  Method : $meth_str")
     isempty(exp.swaps)  || println("  Swaps  : $(length(exp.swaps))")
     isempty(exp.shocks) || for (k,v) in sort(collect(exp.shocks))

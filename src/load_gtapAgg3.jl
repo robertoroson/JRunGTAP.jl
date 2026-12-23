@@ -306,6 +306,10 @@ end
 
 # ── One-call convenience loader ──────────────────────────────────────────────
 
+# Headers that together switch on the GTAP-Power nests (sets file and parameters).
+const POWER_HEADERS = ("ELYF", "EBLF", "EPLF", "EGNF", "EFEN")
+power_headers_present(arrs...) = [h for h in POWER_HEADERS if any(a -> haskey(a, h), arrs)]
+
 """
     load_gsdf(set_file, dat_file, par_file; endwc="Capital", kwargs...)
         → (GTAPSets, GTAPData, NamedTuple)
@@ -325,6 +329,13 @@ function load_gsdf(set_file::String, dat_file::String, par_file::String;
     sets = load_gtapAgg3_sets(set_file; endwc, har_reader_dir)
     println("  $(length(sets.REG)) regions  ×  $(length(sets.TRAD_COMM)) commodities  "  *
             "×  $(length(sets.ENDW_COMM)) endowments  ×  $(length(sets.MARG_COMM)) margins")
+
+    present = power_headers_present(load_har(set_file; har_reader_dir)[1],
+                                    load_har(par_file; har_reader_dir)[1])
+    if length(present) == length(POWER_HEADERS)
+        error("These are GTAP-Power data (headers $(join(present, ", "))), but the run is " *
+              "set to GTAP v6.2, which has no energy or electricity nests. Use model = v7.")
+    end
 
     println("Loading data …  $(basename(dat_file))")
     data = load_gtapAgg3(dat_file, par_file, sets; har_reader_dir, kwargs...)

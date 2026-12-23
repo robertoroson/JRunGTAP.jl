@@ -193,7 +193,11 @@ function load_from_zip_v7(zippath::String)
     # ── GTAPv7-E / GTAP-Power detection ────────────────────────────────────────
     # Energy mode is used when the files carry the Power nest sets and the
     # energy elasticity headers (ELYF, EBLF, EPLF, EGNF in sets; EFEN in parameters).
-    energy_mode = all(h -> gn(h, nothing) !== nothing, ("ELYF", "EBLF", "EPLF", "EGNF", "EFEN"))
+    present = [h for h in POWER_HEADERS if gn(h, nothing) !== nothing]
+    energy_mode = length(present) == length(POWER_HEADERS)
+    !energy_mode && !isempty(present) &&
+        @warn "Incomplete GTAP-Power data: found $(join(present, ", ")) but not " *
+              "$(join(setdiff(POWER_HEADERS, present), ", ")). Trying to load them as standard GTAP v7."
     energy = nothing
     if energy_mode
         DCOM = Vector{String}(g("DCOM")); MCOM = Vector{String}(g("MCOM"))
