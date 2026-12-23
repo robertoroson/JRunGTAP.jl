@@ -15,7 +15,9 @@ using SparseArrays
 
 Construct the GTAPv7 Jacobian matrix analytically (no AD / finite differences).
 """
-function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
+function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C;
+                               ep::Union{Nothing,ElecPowerConfig}=nothing,
+                               epd::Union{Nothing,ElecPowerDerived}=nothing)
     nC=length(s.COMM); nA=length(s.ACTS); nR=length(s.REG)
     nE=length(s.ENDW); nM=length(s.MARG)
     nEM=length(s.ENDWM); nES=length(s.ENDWS); nEF=length(s.ENDWF)
@@ -24,11 +26,14 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     iC=C.iC; iA=C.iA; iE=C.iE; iM=C.iM; iR=C.iR
     iEM=C.iEM; iES=C.iES; iEMS=C.iEMS; iEC=C.iEC
 
+    en    = s.energy
+    dem   = en === nothing ? nothing : en.dem
+    nS    = en === nothing ? 0 : length(en.subs)
     voff  = endo_offsets_v7(s)
     eoff  = eq_row_offsets_v7(s)
     n_col = n_endog_v7(s)
     sz    = core_eq_sizes_v7(s)
-    n_row = sum(prod(sz[nm]) for nm in CORE_EQ_NAMES_V7)
+    n_row = sum(prod(sz[nm]) for nm in core_eq_names_v7(s))
     n     = n_col   # column count alias
 
     # ── Column helpers: variable nm at local linear index idx (1-based) ──────
@@ -37,6 +42,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     # Linear index helpers (col-major, first dim varies fastest)
     @inline ar(a,r)           = a + (r-1)*nA
     @inline car(c,a,r)        = c + (a-1)*nC + (r-1)*nC*nA
+    @inline sar(k,a,r)        = k + (a-1)*nS + (r-1)*nS*nA
     @inline ear(e,a,r)        = e + (a-1)*nE + (r-1)*nE*nA
     @inline cr(c,r)           = c + (r-1)*nC
     @inline crr(c,s,d)        = c + (s-1)*nC + (d-1)*nC*nR
@@ -52,7 +58,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     @inline er(nm::Symbol, idx::Int) = eoff[nm] + idx - 1
 
     # ── Triplet accumulator ───────────────────────────────────────────────────
-    cap = 600_000
+    cap = 2_000_000
     II  = Vector{Int32}(undef, cap)
     JJ  = Vector{Int32}(undef, cap)
     VV  = Vector{Float64}(undef, cap)
@@ -97,6 +103,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     end
 
     # E_qint (nA,nR): qint + aint - qo + ao + ESUBT*(pint - aint - po - ao) = 0
+    if en === nothing
     for a in 1:nA, r in 1:nR
         row = er(:E_qint, ar(a,r))
         e   = d.ESUBT[a,r]
@@ -120,15 +127,56 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
         ae!(row, :po,   ar(a,r), -e)
     end
 
+    end   # en === nothing (E_qint, E_qva)
+
     # E_qfa (nC,nA,nR): qfa + afa - qint + ESUBC*(pfa - afa - pint) = 0
-    for c in 1:nC, a in 1:nA, r in 1:nR
-        row = er(:E_qfa, car(c,a,r))
-        e   = d.ESUBC[a,r]
-        ae!(row, :qfa,  car(c,a,r),  1.0)
-        ae!(row, :afa,  car(c,a,r),  1.0 - e)
-        ae!(row, :qint, ar(a,r),    -1.0)
-        ae!(row, :pfa,  car(c,a,r),  e)
-        ae!(row, :pint, ar(a,r),    -e)
+    # With GTAP-Power: electricity sub-sectors use the 3-level CES nest.
+    if en !== nothing
+        # handled in the energy block below
+    elseif ep === nothing
+        for c in 1:nC, a in 1:nA, r in 1:nR
+            row = er(:E_qfa, car(c,a,r))
+            e   = d.ESUBC[a,r]
+            ae!(row, :qfa,  car(c,a,r),  1.0)
+            ae!(row, :afa,  car(c,a,r),  1.0 - e)
+            ae!(row, :qint, ar(a,r),    -1.0)
+            ae!(row, :pfa,  car(c,a,r),  e)
+            ae!(row, :pint, ar(a,r),    -e)
+        end
+    else
+        for c in 1:nC, a in 1:nA, r in 1:nR
+            row = er(:E_qfa, car(c,a,r))
+            e   = d.ESUBC[a,r]
+
+            if epd.is_bl[c] || epd.is_pk[c] || epd.is_td[c]
+                # Electricity sub-sector: 3-level CES nest
+                σ = epd.is_bl[c] ? ep.sigma_bl : epd.is_pk[c] ? ep.sigma_pk : 0.0
+                wself_bl = epd.is_bl[c] ? epd.WEBL[c,a,r] : 0.0
+                wself_pk = epd.is_pk[c] ? epd.WEPK[c,a,r] : 0.0
+
+                ae!(row, :qfa,  car(c,a,r),  1.0)
+                ae!(row, :qint, ar(a,r),     -1.0)
+                ae!(row, :pint, ar(a,r),     -e)
+
+                # pfa and afa for all electricity commodities
+                for k in epd.idx_all
+                    wk = epd.WELY[k,a,r]
+                    # second-level weight for within-nest substitution
+                    w2 = epd.is_bl[c] ? epd.WEBL[k,a,r] : epd.is_pk[c] ? epd.WEPK[k,a,r] : 0.0
+                    pfa_coeff = e*wk + (k==c ? σ : 0.0) - σ*w2
+                    afa_coeff = -pfa_coeff + (k==c ? 1.0 : 0.0)
+                    pfa_coeff != 0.0 && ae!(row, :pfa, car(k,a,r), pfa_coeff)
+                    afa_coeff != 0.0 && ae!(row, :afa, car(k,a,r), afa_coeff)
+                end
+            else
+                # Standard non-electricity commodity: unchanged
+                ae!(row, :qfa,  car(c,a,r),  1.0)
+                ae!(row, :afa,  car(c,a,r),  1.0 - e)
+                ae!(row, :qint, ar(a,r),    -1.0)
+                ae!(row, :pfa,  car(c,a,r),  e)
+                ae!(row, :pint, ar(a,r),    -e)
+            end
+        end
     end
 
     # E_pint (nA,nR): pint - Σ_c INTSHR*(pfa - afa) = 0
@@ -143,6 +191,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     end
 
     # E_qfe (nE,nA,nR): qfe + afe - qva + ESUBVA*(pfe - afe - pva) = 0
+    if en === nothing
     for e in 1:nE, a in 1:nA, r in 1:nR
         row = er(:E_qfe, ear(e,a,r))
         ev  = d.ESUBVA[a,r]
@@ -163,6 +212,8 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
             ae!(row, :afe, ear(e,a,r),  s2)
         end
     end
+
+    end   # en === nothing (E_qfe, E_pva)
 
     # E_qfd (nC,nA,nR): qfd - qfa + ESUBD*(pfd - pfa) = 0
     for c in 1:nC, a in 1:nA, r in 1:nR
@@ -197,18 +248,19 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     for c in 1:nC, a in 1:nA, r in 1:nR
         row = er(:E_pfd, car(c,a,r))
         ae!(row, :pfd, car(c,a,r),  1.0)
-        ae!(row, :pds, cr(c,r),    -1.0)
+        ae!(row, :pds, cr(c,r),    -C.PFDSHR[c,a,r])
     end
 
     # E_pfm (nC,nA,nR): pfm - pms[c,r] - tfm = 0  (tfm exog)
     for c in 1:nC, a in 1:nA, r in 1:nR
         row = er(:E_pfm, car(c,a,r))
         ae!(row, :pfm, car(c,a,r),  1.0)
-        ae!(row, :pms, cr(c,r),    -1.0)
+        ae!(row, :pms, cr(c,r),    -C.PFMSHR[c,a,r])
     end
 
     # E_qo_zero (nA,nR): zero-profit condition
     # po + ao - Σ_e STC_endw*(pfe-afe-ava) - Σ_c STC_comm*(pfa-afa-aint) - profitslack = 0
+    if en === nothing
     for a in 1:nA, r in 1:nR
         row = er(:E_qo_zero, ar(a,r))
         ae!(row, :po, ar(a,r), 1.0)
@@ -229,6 +281,81 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
             sum_stc_c += stc
         end
         ae!(row, :aint, ar(a,r), sum_stc_c)
+    end
+    end   # en === nothing (E_qo_zero)
+
+    # ── GTAPv7-E / GTAP-Power firm nests (gtap_energy_v7.jl) ─────────────────
+    if en !== nothing
+        EN = C.EN
+        # parent coefficients: returns (qP-col, pP-cols...) handled inline below
+        function nest_row!(row, qname, pname, aname, idx_self, a, r, parent, afidx)
+            σ = parent == 0 ? en.esbt[a,r] : en.sigma[parent][a,r]
+            ae!(row, qname, idx_self, 1.0)
+            if aname !== nothing
+                ae!(row, aname, afidx, 1.0 - σ)
+            end
+            ae!(row, pname, idx_self, σ)
+            if parent == 0
+                ae!(row, :qo, ar(a,r), -1.0)
+                ae!(row, :ao, ar(a,r),  1.0 - σ)
+                ae!(row, :po, ar(a,r), -σ)
+            else
+                ae!(row, :qfas, sar(parent,a,r), -1.0)
+                ae!(row, :pfas, sar(parent,a,r), -σ)
+            end
+        end
+
+        for c in 1:nC, a in 1:nA, r in 1:nR
+            nest_row!(er(:E_qfa, car(c,a,r)), :qfa, :pfa, :afa, car(c,a,r), a, r,
+                      en.comm_parent[c], car(c,a,r))
+        end
+        for e in 1:nE, a in 1:nA, r in 1:nR
+            nest_row!(er(:E_qfe, ear(e,a,r)), :qfe, :pfe, :afe, ear(e,a,r), a, r,
+                      en.endw_parent[e], ear(e,a,r))
+        end
+        for si in 1:nS, a in 1:nA, r in 1:nR
+            nest_row!(er(:E_qfas, sar(si,a,r)), :qfas, :pfas, nothing, sar(si,a,r), a, r,
+                      en.parent[si], 0)
+        end
+        for si in 1:nS, a in 1:nA, r in 1:nR
+            row = er(:E_pfas, sar(si,a,r))
+            ae!(row, :pfas, sar(si,a,r), 1.0)
+            for (k, i) in en.kids[si]
+                if k == 1
+                    sh = EN.SHc[i,a,r]
+                    ae!(row, :pfa, car(i,a,r), -sh); ae!(row, :afa, car(i,a,r), sh)
+                elseif k == 2
+                    sh = EN.SHe[i,a,r]
+                    ae!(row, :pfe, ear(i,a,r), -sh); ae!(row, :afe, ear(i,a,r), sh)
+                else
+                    ae!(row, :pfas, sar(i,a,r), -EN.SHs[i,a,r])
+                end
+            end
+        end
+        for a in 1:nA, r in 1:nR
+            row = er(:E_qo_zero, ar(a,r))
+            ae!(row, :po, ar(a,r), 1.0)
+            ae!(row, :ao, ar(a,r), 1.0)
+            for c in 1:nC
+                en.comm_parent[c] == 0 || continue
+                sh = EN.SHc[c,a,r]
+                ae!(row, :pfa, car(c,a,r), -sh); ae!(row, :afa, car(c,a,r), sh)
+            end
+            ae!(row, :pfas, sar(en.vaen,a,r), -EN.SHs[en.vaen,a,r])
+
+            # E_pva, E_qva: aliases of the "vaen" subproduct; E_qint: intermediate index
+            rp = er(:E_pva, ar(a,r))
+            ae!(rp, :pva,  ar(a,r), 1.0)
+            ae!(rp, :pfas, sar(en.vaen,a,r), -1.0)
+            rq = er(:E_qva, ar(a,r))
+            ae!(rq, :qva,  ar(a,r), 1.0)
+            ae!(rq, :qfas, sar(en.vaen,a,r), -1.0)
+            ri = er(:E_qint, ar(a,r))
+            ae!(ri, :qint, ar(a,r), 1.0)
+            for c in 1:nC
+                ae!(ri, :qfa, car(c,a,r), -C.INTSHR[c,a,r])
+            end
+        end
     end
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -252,9 +379,13 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     # E_po (nA,nR): po - Σ_c MAKESACTSHR*ps = 0
     for a in 1:nA, r in 1:nR
         row = er(:E_po, ar(a,r))
-        ae!(row, :po, ar(a,r), 1.0)
-        for c in 1:nC
-            ae!(row, :ps, car(c,a,r), -C.MAKESACTSHR[c,a,r])
+        if C.MAKESCOM[a,r] > 0
+            ae!(row, :po, ar(a,r), 1.0)
+            for c in 1:nC
+                ae!(row, :ps, car(c,a,r), -C.MAKESACTSHR[c,a,r])
+            end
+        else
+            ae!(row, :qo, ar(a,r), 1.0)   # inactive activity: output pinned
         end
     end
 
@@ -472,6 +603,99 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     # MODULE 5 – DOMESTIC FINAL DEMAND
     # ══════════════════════════════════════════════════════════════════════════
 
+    if dem !== nothing
+        ED = C.ED
+        # nest rows (children demand + sub price) shared by the three agents
+        function dem_nest_jac!(dn, sh, eqc, eqs, eqp, qc, pc, qs, ps, topfn)
+            nk = length(dn.subs)
+            sk(k, r) = k + (r - 1) * nk
+            for r in 1:nR
+                for c in 1:nC
+                    p = dn.comm_parent[c]; row = er(eqc, cr(c,r))
+                    if p > 0
+                        σ = dn.sigma[p,r]
+                        ae!(row, qc, cr(c,r), 1.0);  ae!(row, qs, sk(p,r), -1.0)
+                        ae!(row, pc, cr(c,r), σ);    ae!(row, ps, sk(p,r), -σ)
+                    else
+                        topfn(row, true, c, r)
+                    end
+                end
+                for k in 1:nk
+                    p = dn.sub_parent[k]; row = er(eqs, sk(k,r))
+                    if p > 0
+                        σ = dn.sigma[p,r]
+                        ae!(row, qs, sk(k,r), 1.0);  ae!(row, qs, sk(p,r), -1.0)
+                        ae!(row, ps, sk(k,r), σ);    ae!(row, ps, sk(p,r), -σ)
+                    else
+                        topfn(row, false, k, r)
+                    end
+                    rowp = er(eqp, sk(k,r))
+                    ae!(rowp, ps, sk(k,r), 1.0)
+                    for c in 1:nC
+                        dn.comm_parent[c] == k && ae!(rowp, pc, cr(c,r), -sh.SHc[c,r])
+                    end
+                    for j in 1:nk
+                        dn.sub_parent[j] == k && ae!(rowp, ps, sk(j,r), -sh.SHs[j,r])
+                    end
+                end
+            end
+        end
+        # ---- private: CDE over TOPP ---------------------------------------
+        cde = ED.pcde; dp = dem.p; nkp = length(dp.subs)
+        skp(k, r) = k + (r - 1) * nkp
+        titem_c = zeros(Int, nC); titem_s = zeros(Int, nkp)
+        for (t_, (kind, idx)) in enumerate(cde.items); kind == 1 ? (titem_c[idx] = t_) : (titem_s[idx] = t_); end
+        function top_private!(row, iscomm, idx, r)
+            t_ = iscomm ? titem_c[idx] : titem_s[idx]
+            ae!(row, iscomm ? :qpa : :qpas, iscomm ? cr(idx,r) : skp(idx,r), 1.0)
+            ae!(row, :yp, r, -cde.EY[t_,r])
+            for (k_, (kind, ix)) in enumerate(cde.items)
+                ae!(row, kind == 1 ? :ppa : :ppas, kind == 1 ? cr(ix,r) : skp(ix,r), -cde.EP[t_,k_,r])
+            end
+        end
+        dem_nest_jac!(dp, ED.p, :E_qpa, :E_qpas, :E_ppas, :qpa, :ppa, :qpas, :ppas, top_private!)
+        for r in 1:nR
+            row = er(:E_uepriv, r); ae!(row, :uepriv, r, 1.0); ypc = 0.0
+            rowp = er(:E_ppriv, r); ae!(rowp, :ppriv, r, 1.0)
+            for (t_, (kind, ix)) in enumerate(cde.items)
+                xw = cde.XW[t_,r]
+                pn = kind == 1 ? :ppa : :ppas; qn = kind == 1 ? :qpa : :qpas
+                ii = kind == 1 ? cr(ix,r) : skp(ix,r)
+                ae!(row, pn, ii, -xw); ae!(row, qn, ii, -xw); ypc += xw
+                ae!(rowp, pn, ii, -cde.CONSHR[t_,r])
+            end
+            ae!(row, :yp, r, ypc)
+        end
+        # ---- government: CES(EGUG) over {eny, neny} -------------------------
+        dg = dem.g; nkg = length(dg.subs); skg(k, r) = k + (r - 1) * nkg
+        function top_gov!(row, iscomm, idx, r)
+            σ = dg.topsig[r]
+            qn = iscomm ? :qga : :qgas; pn = iscomm ? :pga : :pgas
+            ii = iscomm ? cr(idx,r) : skg(idx,r)
+            ae!(row, qn, ii, 1.0); ae!(row, :yg, r, -1.0)
+            ae!(row, :pgov, r, 1.0 - σ); ae!(row, pn, ii, σ)
+        end
+        dem_nest_jac!(dg, ED.g, :E_qga, :E_qgas, :E_pgas, :qga, :pga, :qgas, :pgas, top_gov!)
+        for r in 1:nR
+            row = er(:E_pgov, r); ae!(row, :pgov, r, 1.0)
+            for c in 1:nC; ae!(row, :pga, cr(c,r), -ED.g.TSHc[c,r]); end
+            for k in 1:nkg; ae!(row, :pgas, skg(k,r), -ED.g.TSHs[k,r]); end
+        end
+        # ---- investment: Leontief over {eny, neny} --------------------------
+        di = dem.i; nki = length(di.subs); ski(k, r) = k + (r - 1) * nki
+        function top_inv!(row, iscomm, idx, r)
+            ae!(row, iscomm ? :qia : :qias, iscomm ? cr(idx,r) : ski(idx,r), 1.0)
+            ae!(row, :qinv, r, -1.0)
+        end
+        dem_nest_jac!(di, ED.i, :E_qia, :E_qias, :E_pias, :qia, :pia, :qias, :pias, top_inv!)
+        for r in 1:nR
+            row = er(:E_pinv, r); ae!(row, :pinv, r, 1.0)
+            for c in 1:nC; ae!(row, :pia, cr(c,r), -ED.i.TSHc[c,r]); end
+            for k in 1:nki; ae!(row, :pias, ski(k,r), -ED.i.TSHs[k,r]); end
+        end
+    end
+
+    if dem === nothing
     # E_qpa (nC,nR): qpa - pop - Σ_k EP[c,k]*ppa[k] - EY[c]*(yp-pop) = 0  (pop exog)
     for c in 1:nC, r in 1:nR
         row = er(:E_qpa, cr(c,r))
@@ -481,7 +705,9 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
             ae!(row, :ppa, cr(k,r), -C.EP[c,k,r])
         end
     end
+    end
 
+    if dem === nothing
     # E_uepriv (nR): uepriv - Σ_c XWCONSHR*(ppa + qpa - yp) = 0
     for r in 1:nR
         row = er(:E_uepriv, r)
@@ -503,6 +729,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
         for c in 1:nC
             ae!(row, :ppa, cr(c,r), -C.CONSHR[c,r])
         end
+    end
     end
 
     # E_up (nR): UELASPRIV*up - yp + ppriv + pop = 0  (pop exog)
@@ -546,16 +773,16 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     for c in 1:nC, r in 1:nR
         row = er(:E_ppd, cr(c,r))
         ae!(row, :ppd, cr(c,r),  1.0)
-        ae!(row, :pds, cr(c,r), -1.0)
-        ae!(row, :tpd, cr(c,r), -1.0)
+        ae!(row, :pds, cr(c,r), -C.PPDSHR[c,r])
+        ae!(row, :tpd, cr(c,r), -C.PPDSHR[c,r])
     end
 
     # E_ppm (nC,nR): ppm - pms - tpm = 0  (tpm endogenous)
     for c in 1:nC, r in 1:nR
         row = er(:E_ppm, cr(c,r))
         ae!(row, :ppm, cr(c,r),  1.0)
-        ae!(row, :pms, cr(c,r), -1.0)
-        ae!(row, :tpm, cr(c,r), -1.0)
+        ae!(row, :pms, cr(c,r), -C.PPMSHR[c,r])
+        ae!(row, :tpm, cr(c,r), -C.PPMSHR[c,r])
     end
 
     # E_tpd (nC,nR): tpd - tpdall - tpreg = 0  (tpdall, tpreg exog)
@@ -568,6 +795,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
         ae!(er(:E_tpm, cr(c,r)), :tpm, cr(c,r), 1.0)
     end
 
+    if dem === nothing
     # E_qga (nC,nR): qga - yg + pgov + ESUBG*(pga - pgov) = 0
     for c in 1:nC, r in 1:nR
         row = er(:E_qga, cr(c,r))
@@ -585,6 +813,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
         for c in 1:nC
             ae!(row, :pga, cr(c,r), -C.GOVSHR[c,r])
         end
+    end
     end
 
     # E_ug (nR): ug - yg + pgov + pop = 0  (pop exog)
@@ -628,16 +857,17 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     for c in 1:nC, r in 1:nR
         row = er(:E_pgd, cr(c,r))
         ae!(row, :pgd, cr(c,r),  1.0)
-        ae!(row, :pds, cr(c,r), -1.0)
+        ae!(row, :pds, cr(c,r), -C.PGDSHR[c,r])
     end
 
     # E_pgm (nC,nR): pgm - pms - tgm = 0  (tgm exog)
     for c in 1:nC, r in 1:nR
         row = er(:E_pgm, cr(c,r))
         ae!(row, :pgm, cr(c,r),  1.0)
-        ae!(row, :pms, cr(c,r), -1.0)
+        ae!(row, :pms, cr(c,r), -C.PGMSHR[c,r])
     end
 
+    if dem === nothing
     # E_qia (nC,nR): qia - qinv = 0  (Leontief investment)
     for c in 1:nC, r in 1:nR
         row = er(:E_qia, cr(c,r))
@@ -652,6 +882,7 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
         for c in 1:nC
             ae!(row, :pia, cr(c,r), -C.INVSHR[c,r])
         end
+    end
     end
 
     # E_qid (nC,nR): qid - qia + ESUBD*(pid - pia) = 0
@@ -687,14 +918,14 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     for c in 1:nC, r in 1:nR
         row = er(:E_pid, cr(c,r))
         ae!(row, :pid, cr(c,r),  1.0)
-        ae!(row, :pds, cr(c,r), -1.0)
+        ae!(row, :pds, cr(c,r), -C.PIDSHR[c,r])
     end
 
     # E_pim (nC,nR): pim - pms - tim = 0  (tim exog)
     for c in 1:nC, r in 1:nR
         row = er(:E_pim, cr(c,r))
         ae!(row, :pim, cr(c,r),  1.0)
-        ae!(row, :pms, cr(c,r), -1.0)
+        ae!(row, :pms, cr(c,r), -C.PIMSHR[c,r])
     end
 
     # ══════════════════════════════════════════════════════════════════════════
@@ -789,6 +1020,10 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     # (tradslack exog)
     for c in 1:nC, r in 1:nR
         row = er(:E_pds, cr(c,r))
+        if C.VCB[c,r] <= 0
+            ae!(row, :pds, cr(c,r), 1.0)   # no supply: price pinned
+            continue
+        end
         ae!(row, :qc,  cr(c,r),  1.0)
         ae!(row, :qds, cr(c,r), -C.DSSHR[c,r])
         for dd in 1:nR
@@ -919,6 +1154,10 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
     # E_peb (nE,nA,nR): qfe - qes = 0
     for e in 1:nE, a in 1:nA, r in 1:nR
         row = er(:E_peb, ear(e,a,r))
+        if C.MAKESCOM[a,r] <= 0 && s.ENDW[e] in s.ENDWF
+            ae!(row, :peb, ear(e,a,r), 1.0)   # inactive activity, fixed factor: price pinned
+            continue
+        end
         ae!(row, :qfe, ear(e,a,r),  1.0)
         ae!(row, :qes, ear(e,a,r), -1.0)
     end
@@ -1081,26 +1320,26 @@ function build_A_v7_analytical(d::GTAPDataV7, s::GTAPSetsV7, C)
 
     # E_qxw (nC,nR): qxw[c,r] - Σ_s VFOBSHR[c,r,s]*qxs[c,r,s] = 0
     # E_pxw (nC,nR): pxw[c,r] - Σ_s VFOBSHR[c,r,s]*pfob[c,r,s] = 0
-    let VFOB_rsum = [sum(d.VFOB[c,r,:]) for c in 1:nC, r in 1:nR]
+    let vst_(c,r) = C.isMARG[c] ? d.VST[iM(s.COMM[c]),r] : 0.0,
+        VFOB_rsum = [max(sum(d.VFOB[c,r,:]) + (C.isMARG[c] ? d.VST[iM(s.COMM[c]),r] : 0.0), 1e-30)
+                     for c in 1:nC, r in 1:nR]
         for c in 1:nC, r in 1:nR
             row = er(:E_qxw, cr(c,r))
             ae!(row, :qxw, cr(c,r), 1.0)
             vsum = VFOB_rsum[c,r]
-            if vsum > 1e-10
-                for s in 1:nR
-                    ae!(row, :qxs, crr(c,r,s), -d.VFOB[c,r,s]/vsum)
-                end
+            for s in 1:nR
+                ae!(row, :qxs, crr(c,r,s), -d.VFOB[c,r,s]/vsum)
             end
+            C.isMARG[c] && ae!(row, :qst, mr(iM(s.COMM[c]),r), -vst_(c,r)/vsum)
         end
         for c in 1:nC, r in 1:nR
             row = er(:E_pxw, cr(c,r))
             ae!(row, :pxw, cr(c,r), 1.0)
             vsum = VFOB_rsum[c,r]
-            if vsum > 1e-10
-                for s in 1:nR
-                    ae!(row, :pfob, crr(c,r,s), -d.VFOB[c,r,s]/vsum)
-                end
+            for s in 1:nR
+                ae!(row, :pfob, crr(c,r,s), -d.VFOB[c,r,s]/vsum)
             end
+            C.isMARG[c] && ae!(row, :pds, cr(c,r), -vst_(c,r)/vsum)
         end
     end
 

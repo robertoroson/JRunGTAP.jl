@@ -89,7 +89,8 @@ function _endo_specs_v7(s::GTAPSetsV7)
     nE=length(s.ENDW); nM=length(s.MARG)
     nEM=length(s.ENDWM); nES=length(s.ENDWS); nEF=length(s.ENDWF)
     nEMS=length(s.ENDWMS); nEC=length(s.ENDWC)
-    [
+    nS = s.energy === nothing ? 0 : length(s.energy.subs)
+    specs = [
     # ── Module 1: Firms ───────────────────────────────────────────────────
     (:ao,    (nA, nR)),          # output aug. tech index
     (:ava,   (nA, nR)),          # VA aug. tech index
@@ -196,6 +197,16 @@ function _endo_specs_v7(s::GTAPSetsV7)
     (:qxw,   (nC, nR)),   # FOB-weighted aggregate export volume
     (:pxw,   (nC, nR)),   # FOB-weighted aggregate export price
     ]
+    if nS > 0   # GTAPv7-E / GTAP-Power: subproduct prices and quantities
+        push!(specs, (:pfas, (nS, nA, nR)), (:qfas, (nS, nA, nR)))
+        if s.energy.dem !== nothing
+            for (key, pn, qn) in ((:p, :ppas, :qpas), (:g, :pgas, :qgas), (:i, :pias, :qias))
+                nk = length(getfield(s.energy.dem, key).subs)
+                push!(specs, (pn, (nk, nR)), (qn, (nk, nR)))
+            end
+        end
+    end
+    specs
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -246,6 +257,8 @@ function core_eq_sizes_v7(s::GTAPSetsV7)
     nE=length(s.ENDW); nM=length(s.MARG)
     nEM=length(s.ENDWM); nES=length(s.ENDWS); nEF=length(s.ENDWF)
     nEMS=length(s.ENDWMS); nEC=length(s.ENDWC)
+    nS = s.energy === nothing ? 0 : length(s.energy.subs)
+    nSd(k) = (s.energy === nothing || s.energy.dem === nothing) ? 1 : length(getfield(s.energy.dem, k).subs)
     Dict(
         :E_ao         => (nA, nR),
         :E_ava        => (nA, nR),
@@ -347,12 +360,17 @@ function core_eq_sizes_v7(s::GTAPSetsV7)
         :E_walras     => (1,),
         :E_qxw        => (nC, nR),
         :E_pxw        => (nC, nR),
+        :E_pfas       => (max(nS,1), nA, nR),
+        :E_qfas       => (max(nS,1), nA, nR),
+        :E_ppas => (nSd(:p), nR), :E_qpas => (nSd(:p), nR),
+        :E_pgas => (nSd(:g), nR), :E_qgas => (nSd(:g), nR),
+        :E_pias => (nSd(:i), nR), :E_qias => (nSd(:i), nR),
     )
 end
 
 # Ordered list of equations packed into the residual vector (must cover all
 # endogenous variables — exactly one equation per degree of freedom).
-const CORE_EQ_NAMES_V7 = [
+const CORE_EQ_NAMES_STD_V7 = [
     :E_ao, :E_ava, :E_afa, :E_afe, :E_aint,
     :E_qint, :E_qva, :E_qfa, :E_pint, :E_qfe, :E_pva,
     :E_qfd, :E_qfm, :E_pfa, :E_pfd, :E_pfm,
@@ -375,12 +393,26 @@ const CORE_EQ_NAMES_V7 = [
     :E_walras_sup, :E_walras_dem, :E_walras,
 ]
 
+# Equation order for the model variant in `s` (energy mode adds E_pfas/E_qfas
+# right after E_pva so that the Walras rows stay last).
+function core_eq_names_v7(s::GTAPSetsV7)
+    s.energy === nothing && return CORE_EQ_NAMES_STD_V7
+    i = findfirst(==(:E_pva), CORE_EQ_NAMES_STD_V7)
+    nm = vcat(CORE_EQ_NAMES_STD_V7[1:i], [:E_pfas, :E_qfas], CORE_EQ_NAMES_STD_V7[i+1:end])
+    if s.energy.dem !== nothing
+        j = findfirst(==(:E_pim), nm)
+        nm = vcat(nm[1:j], [:E_ppas, :E_qpas, :E_pgas, :E_qgas, :E_pias, :E_qias], nm[j+1:end])
+    end
+    nm
+end
+
 function pack_residuals_core_v7(R::Dict{Symbol,Any}, s::GTAPSetsV7)
     sz = core_eq_sizes_v7(s)
-    n  = sum(prod(sz[nm]) for nm in CORE_EQ_NAMES_V7)
+    names = core_eq_names_v7(s)
+    n  = sum(prod(sz[nm]) for nm in names)
     b  = zeros(n)
     cursor = 1
-    for nm in CORE_EQ_NAMES_V7
+    for nm in names
         haskey(R, nm) || error("Missing equation $nm in residual dict")
         v  = R[nm]
         np = prod(sz[nm])
@@ -393,9 +425,11 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 # Combined residual function (for solver and Jacobian)
 # ─────────────────────────────────────────────────────────────────────────────
-function F_core_v7(x_endo::AbstractVector, exog, d::GTAPDataV7, s::GTAPSetsV7, C)
+function F_core_v7(x_endo::AbstractVector, exog, d::GTAPDataV7, s::GTAPSetsV7, C;
+                   ep::Union{Nothing,ElecPowerConfig}=nothing,
+                   epd::Union{Nothing,ElecPowerDerived}=nothing)
     v = unpack_endo_v7(x_endo, exog, s)
-    R = gtap_v7_residuals(v, d, s, C)
+    R = gtap_v7_residuals(v, d, s, C, ep, epd)
     pack_residuals_core_v7(R, s)
 end
 

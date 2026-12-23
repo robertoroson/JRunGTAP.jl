@@ -168,14 +168,16 @@ reload_data_v7!() = (_DATA_CACHE_V7[] = nothing; _JACOBIAN_CACHE_V7[] = nothing;
                      _ZIP_CACHE_V7[] = nothing;
                      _JAC_PATTERN_V7[] = nothing; _JAC_GROUPS_V7[] = nothing; nothing)
 
-function _get_jacobian_v7(d, s, C; rebuild = false, zippath::String = "")
+function _get_jacobian_v7(d, s, C;
+                          rebuild = false, zippath::String = "",
+                          ep=nothing, epd=nothing)
     if _JACOBIAN_CACHE_V7[] !== nothing && !rebuild
         println("  (reusing cached v7 Jacobian)")
         return _JACOBIAN_CACHE_V7[]
     end
     println("Building GTAPv7 Jacobian…")
     t0 = time()
-    _JACOBIAN_CACHE_V7[] = build_A_v7_analytical(d, s, C)
+    _JACOBIAN_CACHE_V7[] = build_A_v7_analytical(d, s, C; ep=ep, epd=epd)
     println("  done in $(round(time()-t0, digits=1))s   nnz=$(nnz(_JACOBIAN_CACHE_V7[]))")
     _JACOBIAN_CACHE_V7[]
 end
@@ -210,7 +212,8 @@ function _endo_col_v7(name::Symbol, idxs::Vector{Int}, s::GTAPSetsV7)
     return off[name] + lin - 1
 end
 
-function _exog_col_v7(name::Symbol, idxs::Vector{Int}, d, s::GTAPSetsV7, C)
+function _exog_col_v7(name::Symbol, idxs::Vector{Int}, d, s::GTAPSetsV7, C;
+                      ep=nothing, epd=nothing)
     # Apply tech aliases: ao→aoall, ava→avaall, etc. (same as shock resolution)
     name = get(_V7_TECH_ALIASES, name, name)
     exog_base = make_exog_zero_v7(s)
@@ -223,7 +226,7 @@ function _exog_col_v7(name::Symbol, idxs::Vector{Int}, d, s::GTAPSetsV7, C)
     scalars = (:pfactwld, :walraslack)
     exog = NamedTuple(k => (k in scalars ? exog_dict[k][1] : exog_dict[k])
                       for k in keys(exog_base))
-    F_core_v7(zeros(n_endog_v7(s)), exog, d, s, C)
+    F_core_v7(zeros(n_endog_v7(s)), exog, d, s, C; ep=ep, epd=epd)
 end
 
 function _replace_col_v7(A, j, col)
@@ -231,7 +234,8 @@ function _replace_col_v7(A, j, col)
 end
 
 function apply_swaps_v7(A, b, swaps::Vector{Swap}, d, s::GTAPSetsV7, C;
-                        fix_scale::Float64=1.0, verbose::Bool=true)
+                        fix_scale::Float64=1.0, verbose::Bool=true,
+                        ep=nothing, epd=nothing)
     isempty(swaps) && return A, b, Dict{Int,String}(), Dict{Int,Tuple{String,Float64}}()
     A_sw = A;  b_sw = copy(b)
     swap_in  = Dict{Int,String}()
@@ -240,7 +244,7 @@ function apply_swaps_v7(A, b, swaps::Vector{Swap}, d, s::GTAPSetsV7, C;
         nm_out, idxs_out = _parse_varspec(sw.endo_out)
         nm_in,  idxs_in  = _parse_varspec(sw.exog_in)
         j   = _endo_col_v7(nm_out, idxs_out, s)
-        B_k = _exog_col_v7(nm_in,  idxs_in,  d, s, C)
+        B_k = _exog_col_v7(nm_in,  idxs_in,  d, s, C; ep=ep, epd=epd)
         verbose && println("  Swap v7: $(sw.endo_out) → exo (fix=$(sw.fix_at)) | $(sw.exog_in) → endo  [col $j]")
         sw.fix_at != 0.0 && (b_sw .-= A_sw[:, j] .* (sw.fix_at * fix_scale))
         A_sw = _replace_col(A_sw, j, B_k)
@@ -251,14 +255,28 @@ function apply_swaps_v7(A, b, swaps::Vector{Swap}, d, s::GTAPSetsV7, C;
 end
 
 """
-    run_gtap_v7(exp, zippath; rebuild_jacobian) → GTAPSolutionV7
+    run_gtap_v7(exp, zippath; rebuild_jacobian, elec_power_config) → GTAPSolutionV7
 
 Solve the linearised GTAPv7 model for the experiment defined in `exp`.
 `zippath` must point to a v7-format GTAPAgg3 zip archive.
+
+Pass `elec_power_config = ElecPowerConfig(...)` to activate the GTAP-Power
+3-level CES electricity nest (Peters 2016).
 """
-function run_gtap_v7(exp::GTAPExperiment, zippath::String; rebuild_jacobian = false)
+function run_gtap_v7(exp::GTAPExperiment, zippath::String;
+                     rebuild_jacobian = false,
+                     elec_power_config::Union{Nothing,ElecPowerConfig} = nothing)
     s, d, C = load_data_v7(zippath)
-    A       = _get_jacobian_v7(d, s, C; rebuild = rebuild_jacobian, zippath = zippath)
+
+    ep  = elec_power_config
+    epd = ep === nothing ? nothing : compute_elec_power_derived(ep, d, s)
+
+    # Force Jacobian rebuild when Power config is active (different sparsity)
+    if ep !== nothing
+        _JACOBIAN_CACHE_V7[] = nothing
+    end
+    A = _get_jacobian_v7(d, s, C; rebuild = rebuild_jacobian, zippath = zippath,
+                         ep=ep, epd=epd)
 
     println("\n── v7: $(exp.name) " * "─"^max(0, 57 - length(exp.name)))
     meth_str = exp.method === :johansen ? "Johansen" :
@@ -288,25 +306,32 @@ function run_gtap_v7(exp::GTAPExperiment, zippath::String; rebuild_jacobian = fa
                       for k in keys(make_exog_zero_v7(s)))
 
     n = n_endog_v7(s)
-    b = -F_core_v7(zeros(n), exog, d, s, C)
+    b = -F_core_v7(zeros(n), exog, d, s, C; ep=ep, epd=epd)
     # Trim Walras redundancy: drop last row so system is square (n×n)
     A_sq = size(A,1) > n ? A[1:n,:] : A
     b_sq = length(b)  > n ? b[1:n]  : b
 
-    A_eff, b_eff, swap_in, swap_out = apply_swaps_v7(A_sq, b_sq, exp.swaps, d, s, C)
+    A_eff, b_eff, swap_in, swap_out = apply_swaps_v7(A_sq, b_sq, exp.swaps, d, s, C;
+                                                       ep=ep, epd=epd)
 
     x_endo = if exp.method === :johansen
         _johansen_solve(A_eff, b_eff)
     elseif exp.method === :euler
-        _euler_solve_v7(exp.shocks, exp.swaps, exp.steps, d, s, C)
+        _euler_solve_v7(exp.shocks, exp.swaps, exp.steps, d, s, C; ep=ep, epd=epd)
     else
-        _gragg_solve_v7(exp.shocks, exp.swaps, exp.steps, d, s, C)
+        _gragg_solve_v7(exp.shocks, exp.swaps, exp.steps, d, s, C; ep=ep, epd=epd)
     end
 
     GTAPSolutionV7(exp, x_endo, swap_in, swap_out, A, s, d, C)
 end
 
-function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0)
+# GEMPACK splits a percentage-change shock `v` into `np` equal LEVEL increments, so
+# the per-step percent change is relative to the level already reached after
+# `done` steps. (Applying v/np every step would compound to the wrong total.)
+_step_pct(v, np, done) = (v / np) / (1 + done * v / (100 * np))
+
+function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0;
+                         ep=nothing, epd=nothing)
     n       = n_endog_v7(s)
     x_level = ones(n)
     d_cur   = d0;  C_cur = C0
@@ -321,15 +346,18 @@ function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0
             m = match(r"^(\w+)\[([0-9,]+)\]$", key); m === nothing && continue
             fn = get(_V7_TECH_ALIASES, Symbol(m[1]), Symbol(m[1]))
             idxs = parse.(Int, split(m[2], ','))
-            haskey(ed, fn) && (ed[fn][idxs...] = val / steps)
+            haskey(ed, fn) && (ed[fn][idxs...] = _step_pct(val, steps, step - 1))
         end
         exog = NamedTuple(k => (k in scalars ? ed[k][1] : ed[k]) for k in keys(make_exog_zero_v7(s)))
 
-        A_cur = build_A_v7_analytical(d_cur, s, C_cur)
-        b_cur = -F_core_v7(zeros(n), exog, d_cur, s, C_cur)
+        # Recompute epd from updated data when power config is active
+        epd_cur = ep === nothing ? nothing : compute_elec_power_derived(ep, d_cur, s)
+        A_cur = build_A_v7_analytical(d_cur, s, C_cur; ep=ep, epd=epd_cur)
+        b_cur = -F_core_v7(zeros(n), exog, d_cur, s, C_cur; ep=ep, epd=epd_cur)
         if size(A_cur, 1) > n; A_cur = A_cur[1:n, :]; b_cur = b_cur[1:n]; end
         A_eff, b_eff, _, _ = apply_swaps_v7(A_cur, b_cur, swaps, d_cur, s, C_cur;
-                                             fix_scale=1.0/steps, verbose=false)
+                                             fix_scale=1.0/steps, verbose=false,
+                                             ep=ep, epd=epd_cur)
         if step == 1
             lu_fact = lu(A_eff)
             dx = lu_fact \ b_eff
@@ -338,7 +366,7 @@ function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0
         end
 
         x_level .*= (1 .+ dx ./ 100)
-        d_cur = update_data_euler_v7(d_cur, unpack_endo_v7(dx, make_exog_zero_v7(s), s), s)
+        d_cur = update_data_euler_v7(d_cur, unpack_endo_v7(dx, exog, s), s)
         C_cur = compute_derived_v7(d_cur, s)
     end
     println("\r  done ($steps steps).   ")
@@ -347,20 +375,20 @@ end
 
 # Single Gragg pass with `np` sub-steps. Returns the x_level vector (not % change).
 function _gragg_pass_v7(shocks, swaps, np::Int, d0::GTAPDataV7, s::GTAPSetsV7, C0;
-                        quiet::Bool=false)
+                        quiet::Bool=false, ep=nothing, epd=nothing)
     n       = n_endog_v7(s)
     x_level = ones(n)
     d_cur   = d0;  C_cur = C0
     scalars = (:pfactwld, :walraslack)
 
-    _make_exog_sub() = begin
+    _make_exog_sub(done) = begin
         ed = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                   for (k, v) in pairs(make_exog_zero_v7(s)))
         for (key, val) in shocks
             m = match(r"^(\w+)\[([0-9,]+)\]$", key); m === nothing && continue
             fn = get(_V7_TECH_ALIASES, Symbol(m[1]), Symbol(m[1]))
             idxs = parse.(Int, split(m[2], ','))
-            haskey(ed, fn) && (ed[fn][idxs...] = val / np)
+            haskey(ed, fn) && (ed[fn][idxs...] = _step_pct(val, np, done))
         end
         NamedTuple(k => (k in scalars ? ed[k][1] : ed[k]) for k in keys(make_exog_zero_v7(s)))
     end
@@ -368,13 +396,16 @@ function _gragg_pass_v7(shocks, swaps, np::Int, d0::GTAPDataV7, s::GTAPSetsV7, C
     lu_fact = nothing
     for step in 1:np
         quiet || print("\r  step $step/$np…")
-        exog_sub = _make_exog_sub()
+        exog_sub = _make_exog_sub(step - 1)      # relative to step start
+        exog_mid = _make_exog_sub(step - 0.5)    # relative to midpoint
 
-        A_cur = build_A_v7_analytical(d_cur, s, C_cur)
-        b1    = -F_core_v7(zeros(n), exog_sub, d_cur, s, C_cur)
+        epd_cur = ep === nothing ? nothing : compute_elec_power_derived(ep, d_cur, s)
+        A_cur = build_A_v7_analytical(d_cur, s, C_cur; ep=ep, epd=epd_cur)
+        b1    = -F_core_v7(zeros(n), exog_sub, d_cur, s, C_cur; ep=ep, epd=epd_cur)
         if size(A_cur,1) > n; A_cur = A_cur[1:n,:]; b1 = b1[1:n]; end
         A1, b1e, _, _ = apply_swaps_v7(A_cur, b1, swaps, d_cur, s, C_cur;
-                                        fix_scale=1.0/np, verbose=false)
+                                        fix_scale=1.0/np, verbose=false,
+                                        ep=ep, epd=epd_cur)
         if step == 1
             lu_fact = lu(A1)
             k1 = lu_fact \ b1e
@@ -382,19 +413,21 @@ function _gragg_pass_v7(shocks, swaps, np::Int, d0::GTAPDataV7, s::GTAPSetsV7, C
             k1 = _refine_solve(lu_fact, A1, b1e)
         end
 
-        dx_half = unpack_endo_v7(k1 ./ 2, make_exog_zero_v7(s), s)
+        dx_half = unpack_endo_v7(k1 ./ 2, map(x -> x isa Number ? x/2 : x ./ 2, exog_sub), s)
         d_mid   = update_data_euler_v7(d_cur, dx_half, s)
         C_mid   = compute_derived_v7(d_mid, s)
 
-        A_mid = build_A_v7_analytical(d_mid, s, C_mid)
-        b2    = -F_core_v7(zeros(n), exog_sub, d_mid, s, C_mid)
+        epd_mid = ep === nothing ? nothing : compute_elec_power_derived(ep, d_mid, s)
+        A_mid = build_A_v7_analytical(d_mid, s, C_mid; ep=ep, epd=epd_mid)
+        b2    = -F_core_v7(zeros(n), exog_mid, d_mid, s, C_mid; ep=ep, epd=epd_mid)
         if size(A_mid,1) > n; A_mid = A_mid[1:n,:]; b2 = b2[1:n]; end
         A2, b2e, _, _ = apply_swaps_v7(A_mid, b2, swaps, d_mid, s, C_mid;
-                                        fix_scale=1.0/np, verbose=false)
-        k2 = _refine_solve(lu_fact, A_mid, b2e)
+                                        fix_scale=1.0/np, verbose=false,
+                                        ep=ep, epd=epd_mid)
+        k2 = _refine_solve(lu_fact, A2, b2e)
 
         x_level .*= (1 .+ k2 ./ 100)
-        dx_full  = unpack_endo_v7(k2, make_exog_zero_v7(s), s)
+        dx_full  = unpack_endo_v7(k2, exog_sub, s)
         d_cur    = update_data_euler_v7(d_cur, dx_full, s)
         C_cur    = compute_derived_v7(d_cur, s)
     end
@@ -404,16 +437,17 @@ end
 # Gragg solver with Richardson extrapolation over three passes [n1, n2, n3].
 # When steps is divisible by 3 and ≥ 6, uses n1=steps/3, n2=2*steps/3, n3=steps
 # (matching RunGTAP's "Steps = 2 4 6" convention).  Falls back to a single pass otherwise.
-function _gragg_solve_v7(shocks, swaps, steps::Int, d0::GTAPDataV7, s::GTAPSetsV7, C0)
+function _gragg_solve_v7(shocks, swaps, steps::Int, d0::GTAPDataV7, s::GTAPSetsV7, C0;
+                         ep=nothing, epd=nothing)
     if steps >= 6 && steps % 3 == 0
         n1, n2, n3 = steps ÷ 3, (steps ÷ 3) * 2, steps   # e.g. 2, 4, 6
 
         print("  Gragg pass n=$n1 …"); flush(stdout)
-        xl1 = _gragg_pass_v7(shocks, swaps, n1, d0, s, C0; quiet=true)
+        xl1 = _gragg_pass_v7(shocks, swaps, n1, d0, s, C0; quiet=true, ep=ep, epd=epd)
         print("\r  Gragg pass n=$n2 …"); flush(stdout)
-        xl2 = _gragg_pass_v7(shocks, swaps, n2, d0, s, C0; quiet=true)
+        xl2 = _gragg_pass_v7(shocks, swaps, n2, d0, s, C0; quiet=true, ep=ep, epd=epd)
         print("\r  Gragg pass n=$n3 …"); flush(stdout)
-        xl3 = _gragg_pass_v7(shocks, swaps, n3, d0, s, C0; quiet=true)
+        xl3 = _gragg_pass_v7(shocks, swaps, n3, d0, s, C0; quiet=true, ep=ep, epd=epd)
 
         # Polynomial extrapolation to h²→0 (Lagrange at u=h²=1/n²).
         # Error of modified midpoint is O(h²), so T(h²) = T* + a·h² + b·h⁴ + …
@@ -427,7 +461,7 @@ function _gragg_solve_v7(shocks, swaps, steps::Int, d0::GTAPDataV7, s::GTAPSetsV
         println("\r  done (Richardson [$n1,$n2,$n3]).   ")
         100 .* (xl .- 1)
     else
-        xl = _gragg_pass_v7(shocks, swaps, steps, d0, s, C0)
+        xl = _gragg_pass_v7(shocks, swaps, steps, d0, s, C0; ep=ep, epd=epd)
         println("\r  done ($steps steps, Gragg).   ")
         100 .* (xl .- 1)
     end
@@ -659,13 +693,18 @@ function _johansen_solve(A, b)
     lu(A) \ b
 end
 
-# One step of iterative refinement using a stale LU factorization as preconditioner.
-# Solves A*x ≈ b at cost of 2 triangular solves + 1 sparse matvec, instead of a
-# full re-factorization. Accuracy is O(||A - A0|| / ||A0||) better than the frozen
-# Jacobian alone, which is sufficient when sub-steps are small.
-function _refine_solve(lu_fact, A::SparseMatrixCSC, b::AbstractVector)
-    x0 = lu_fact \ b
-    x0 + (lu_fact \ (b - A * x0))
+# Iterative refinement using a stale LU factorization as preconditioner.
+# Iterates until A*x ≈ b to working precision (triangular solves + sparse matvec);
+# if the stale factorization converges too slowly, A is factorized afresh.
+function _refine_solve(lu_fact, A::SparseMatrixCSC, b::AbstractVector; maxit::Int=8, rtol=1e-10)
+    x = lu_fact \ b
+    tol = rtol * maximum(abs, b; init=0.0)
+    for _ in 1:maxit
+        r = b - A * x
+        maximum(abs, r; init=0.0) <= tol && return x
+        x += lu_fact \ r
+    end
+    lu(A) \ b
 end
 
 function _euler_solve(shocks, swaps, steps, d0::GTAPData, s::GTAPSets, C0)
@@ -758,7 +797,7 @@ function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
         b2    = -F_core(zeros(n), exog_sub, d_mid, s, C_mid)
         A2, b2e, _, _ = apply_swaps(A_mid, b2, swaps, d_mid, s, C_mid;
                                      fix_scale=1.0/np, verbose=false)
-        k2 = _refine_solve(lu_fact, A_mid, b2e)
+        k2 = _refine_solve(lu_fact, A2, b2e)
 
         x_level .*= (1 .+ k2 ./ 100)
         d_cur = update_data_euler(d_cur, k1, s)
@@ -1150,7 +1189,12 @@ function gtap_derived_v7(sol::GTAPSolutionV7)
 
     # ── Export value and volume aggregates ────────────────────────────────────
     # FOB export values by (c,r): VFOB_r(c,r) = sum_d VFOB(c,r,d)
+    # (TABLO VXW: margin commodities also carry the supply of international transport, VST)
     VFOB_r = dropdims(sum(d.VFOB, dims=3), dims=3)   # (nC, nR)
+    for (mi, m) in enumerate(s.MARG)
+        ci = findfirst(==(m), s.COMM)
+        VFOB_r[ci,:] .+= d.VST[mi,:]
+    end
     # CIF import values by (c,r): VCIF_r(c,r) = sum_s VCIF(c,s,r)
     VCIF_r = dropdims(sum(d.VCIF, dims=2), dims=2)   # (nC, nR)
 
@@ -1379,6 +1423,34 @@ function gtap_derived_v7(sol::GTAPSolutionV7)
         # qgdp(r): real GDP = vgdp - pgdp
         if haskey(out, :pgdp)
             out[:qgdp] = vgdp .- out[:pgdp]
+        end
+    end
+
+    # ── Exact GDP indices (TABLO E_vgdp / E_pgdp / E_qgdp) ───────────────────
+    let qga_=_get(:qga), pga_=_get(:pga), qpa_=_get(:qpa), ppa_=_get(:ppa),
+        qia_=_get(:qia), pia_=_get(:pia), qst_=_get(:qst), pds_=_get(:pds),
+        qxs_=qxs, pfob_=pfob, pcif_=pcif, pinv_=pinv_v, qinv_=qinv_v
+        if !any(isnothing, (qga_,pga_,qpa_,ppa_,qia_,pia_,qst_,pds_,qxs_,pfob_,pcif_,pinv_,qinv_))
+            vg = zeros(nR); pg = zeros(nR); qg = zeros(nR)
+            for r in 1:nR
+                gdp = sum(C.VPP[:,r]) + sum(C.VGP[:,r]) + sum(C.VIP[:,r]) +
+                      sum(d.VFOB[:,r,:]) + sum(d.VST[:,r]) - sum(d.VCIF[:,:,r])
+                nom = sum(C.VGP[c,r]*(qga_[c,r]+pga_[c,r]) + C.VPP[c,r]*(qpa_[c,r]+ppa_[c,r]) +
+                          C.VIP[c,r]*(qinv_[r]+pinv_[r]) for c in 1:nC) +
+                      sum(d.VFOB[c,r,dd]*(qxs_[c,r,dd]+pfob_[c,r,dd]) for c in 1:nC, dd in 1:nR) +
+                      sum(d.VST[m,r]*(qst_[m,r] + pds_[findfirst(==(s.MARG[m]), s.COMM),r]) for m in 1:nM) -
+                      sum(d.VCIF[c,ss,r]*(qxs_[c,ss,r]+pcif_[c,ss,r]) for c in 1:nC, ss in 1:nR)
+                prc = sum(C.VGP[c,r]*pga_[c,r] + C.VPP[c,r]*ppa_[c,r] + C.VIP[c,r]*pia_[c,r] for c in 1:nC) +
+                      sum(d.VFOB[c,r,dd]*pfob_[c,r,dd] for c in 1:nC, dd in 1:nR) +
+                      sum(d.VST[m,r]*pds_[findfirst(==(s.MARG[m]), s.COMM),r] for m in 1:nM) -
+                      sum(d.VCIF[c,ss,r]*pcif_[c,ss,r] for c in 1:nC, ss in 1:nR)
+                qty = sum(C.VGP[c,r]*qga_[c,r] + C.VPP[c,r]*qpa_[c,r] + C.VIP[c,r]*qia_[c,r] for c in 1:nC) +
+                      sum(d.VFOB[c,r,dd]*qxs_[c,r,dd] for c in 1:nC, dd in 1:nR) +
+                      sum(d.VST[m,r]*qst_[m,r] for m in 1:nM) -
+                      sum(d.VCIF[c,ss,r]*qxs_[c,ss,r] for c in 1:nC, ss in 1:nR)
+                vg[r] = nom / gdp; pg[r] = prc / gdp; qg[r] = qty / gdp
+            end
+            out[:vgdp] = vg; out[:pgdp] = pg; out[:qgdp] = qg
         end
     end
 

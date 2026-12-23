@@ -40,7 +40,11 @@ struct GTAPSetsV7
     ENDWMS ::Vector{String}   # mobile + sluggish = ENDWM ∪ ENDWS
     ENDWC  ::Vector{String}   # capital endowment ⊆ ENDWM
     DEMD   ::Vector{String}   # ENDW ∪ COMM (demanded factors)
+    energy ::Any              # EnergyNestV7 (GTAPv7-E / GTAP-Power firm nests) or nothing
 end
+
+GTAPSetsV7(REG, COMM, ACTS, MARG, NMRG, ENDW, ENDWM, ENDWS, ENDWF, ENDWMS, ENDWC, DEMD) =
+    GTAPSetsV7(REG, COMM, ACTS, MARG, NMRG, ENDW, ENDWM, ENDWS, ENDWF, ENDWMS, ENDWC, DEMD, nothing)
 
 """
 Build v7 sets from raw vectors and ENDOWFLAG matrix.
@@ -49,7 +53,7 @@ Build v7 sets from raw vectors and ENDOWFLAG matrix.
 Rows with ENDOWFLAG[e,1]=1 → mobile; [e,2]=1 → sluggish; [e,3]=1 → fixed.
 """
 function build_sets_v7(REG, COMM, ACTS, MARG, ENDW, ENDWFLAG::Matrix{Int},
-                       ENDWC::Vector{String})
+                       ENDWC::Vector{String}; energy=nothing)
     NMRG   = [c for c in COMM if c ∉ MARG]
     # Follow ENDOWFLAG directly: ENDOWFLAG[e,1]=1 → mobile, [e,2]=1 → sluggish, [e,3]=1 → fixed.
     # Capital (ENDWC) has ENDOWFLAG=[1,0,0] → mobile, matching GEMPACK RunGTAP behaviour
@@ -60,7 +64,7 @@ function build_sets_v7(REG, COMM, ACTS, MARG, ENDW, ENDWFLAG::Matrix{Int},
     ENDWMS = vcat(ENDWM, ENDWS)
     DEMD   = vcat(ENDW, COMM)
     return GTAPSetsV7(REG, COMM, ACTS, MARG, NMRG, ENDW, ENDWM, ENDWS, ENDWF,
-                      ENDWMS, ENDWC, DEMD)
+                      ENDWMS, ENDWC, DEMD, energy)
 end
 
 """Raw base-data and parameter arrays for GTAP v7 (read from HAR files)."""
@@ -113,6 +117,23 @@ struct GTAPDataV7
     RORFLEX::Vector{Float64}         # (nR)
     RORDELTA::Int
     ENDOWFLAG::Matrix{Int}           # (nE,3)  Mobile/Sluggish/Fixed flags
+    VDFPNC ::Array{Float64,3}        # (nC,nA,nR)   dom. interm. demand excl. carbon tax
+    VMFPNC ::Array{Float64,3}        # (nC,nA,nR)   imp. interm. demand excl. carbon tax
+    VDPPNC ::Matrix{Float64}         # (nC,nR) carbon-tax-exclusive private/gov/inv values
+    VMPPNC ::Matrix{Float64}
+    VDGPNC ::Matrix{Float64}
+    VMGPNC ::Matrix{Float64}
+    VDIPNC ::Matrix{Float64}
+    VMIPNC ::Matrix{Float64}
+end
+
+# Data without carbon-tax information: the carbon-tax-exclusive values equal the
+# purchaser-price values.
+function GTAPDataV7(args...)
+    n = length(args)
+    n == 46 && return GTAPDataV7(args..., args[20], args[22])
+    n == 48 && return GTAPDataV7(args..., args[4], args[5], args[8], args[9], args[12], args[13])
+    error("GTAPDataV7: expected 46, 48 or 54 arguments, got $n")
 end
 
 # =============================================================================
@@ -231,8 +252,7 @@ function compute_derived_v7(d::GTAPDataV7, s::GTAPSetsV7)
     # ── FMSHR: share of imports in firm demand for c by act. a (GTAPuv7: VFP)
     FMSHR = zeros(nC, nA, nR)
     for c in 1:nC, a in 1:nA, r in 1:nR
-        denom = max(VFP_com[c,a,r], 1e-10)
-        FMSHR[c,a,r] = d.VMFP[c,a,r] / denom
+        FMSHR[c,a,r] = VFP_com[c,a,r] > 0 ? d.VMFP[c,a,r] / VFP_com[c,a,r] : 1.0 / nR
     end
 
     # ── ENDWMSHR: share of mobile endowment e used by act. a ────────────────
@@ -313,10 +333,27 @@ function compute_derived_v7(d::GTAPDataV7, s::GTAPSetsV7)
     PMSHR  = d.VMPP ./ max.(VPP, 1e-10)   # (nC, nR)
     GMSHR  = d.VMGP ./ max.(VGP, 1e-10)   # (nC, nR)
     IMSHR  = d.VMIP ./ max.(VIP, 1e-10)   # (nC, nR)
+    if s.energy !== nothing   # TABLO zero-divide default RNREG for empty cells
+        for (SH, VM, VT) in ((PMSHR, d.VMPP, VPP), (GMSHR, d.VMGP, VGP), (IMSHR, d.VMIP, VIP))
+            for c in 1:nC, r in 1:nR
+                VT[c,r] > 0 || (SH[c,r] = 1.0 / nR)
+            end
+        end
+    end
 
     CONSHR = VPP ./ max.(sum(VPP, dims=1), 1e-10)    # (nC, nR)
 
+    # ── GTAPv7-E final-demand energy nests (CDE over TOPP for private) ───────
+    ED = nothing
+    if s.energy !== nothing && s.energy.dem !== nothing
+        dm = s.energy.dem
+        ps = demand_nest_derived_v7(dm.p, VPP)
+        ED = (p = ps, g = demand_nest_derived_v7(dm.g, VGP), i = demand_nest_derived_v7(dm.i, VIP),
+              pcde = private_cde_derived_v7(dm.p, VPP, ps.VS, d.INCPAR, d.SUBPAR))
+    end
+
     # ── CDE private demand elasticities ─────────────────────────────────────
+    if ED === nothing
     ALPHA       = 1.0 .- d.SUBPAR                       # (nC, nR)
     sumCALPHA   = vec(sum(CONSHR .* ALPHA, dims=1))     # (nR)
     UELASPRIV   = vec(sum(CONSHR .* d.INCPAR, dims=1))  # (nR)
@@ -340,6 +377,18 @@ function compute_derived_v7(d::GTAPDataV7, s::GTAPSetsV7)
     for i in 1:nC, k in 1:nC, r in 1:nR
         EP[i,k,r] = (APE[i,k,r] - EY[i,r]) * CONSHR[k,r]
     end
+    else   # energy mode: the CDE system lives in ED.pcde; inert placeholders here
+        ALPHA = zeros(nC, nR); sumCALPHA = zeros(nR); APE = zeros(nC, nC, nR)
+        EY = zeros(nC, nR); EP = zeros(nC, nC, nR); XWCONSHR = zeros(nC, nR)
+        UELASPRIV = ED.pcde.UEL
+    end
+
+    # Carbon-tax-exclusive value shares for the consumer-price links
+    _ncshr(nc, v) = [v[c,r] > 0 ? nc[c,r] / v[c,r] : (s.energy === nothing ? 1.0 : 1.0 / nR)
+                     for c in 1:nC, r in 1:nR]
+    PPDSHR = _ncshr(d.VDPPNC, d.VDPP); PPMSHR = _ncshr(d.VMPPNC, d.VMPP)
+    PGDSHR = _ncshr(d.VDGPNC, d.VDGP); PGMSHR = _ncshr(d.VMGPNC, d.VMGP)
+    PIDSHR = _ncshr(d.VDIPNC, d.VDIP); PIMSHR = _ncshr(d.VMIPNC, d.VMIP)
 
     # ── Government spending shares ───────────────────────────────────────────
     GOVSHR = VGP ./ max.(sum(VGP, dims=1), 1e-10)    # (nC, nR)
@@ -421,7 +470,18 @@ function compute_derived_v7(d::GTAPDataV7, s::GTAPSetsV7)
     FOBSHR   = d.VFOB ./ max.(VCIFCOST, 1e-10)
     TRNSHR   = VTFSD  ./ max.(VCIFCOST, 1e-10)
 
+    # Carbon-tax-exclusive value shares used in E_pfd / E_pfm (GTAPv7-E); equal 1
+    # when the data carry no carbon tax. Default 1/nR where the flow is zero.
+    zdv = s.energy === nothing ? 1.0 : 1.0 / nR     # zero-flow default of the share
+    PFDSHR = [d.VDFP[c,a,r] > 0 ? d.VDFPNC[c,a,r] / d.VDFP[c,a,r] : zdv
+              for c in 1:nC, a in 1:nA, r in 1:nR]
+    PFMSHR = [d.VMFP[c,a,r] > 0 ? d.VMFPNC[c,a,r] / d.VMFP[c,a,r] : zdv
+              for c in 1:nC, a in 1:nA, r in 1:nR]
+
+    EN = s.energy === nothing ? nothing : energy_nest_derived_v7(s.energy, d, s, VFP_com)
+
     return (;
+        EN, PFDSHR, PFMSHR, ED, PPDSHR, PPMSHR, PGDSHR, PGMSHR, PIDSHR, PIMSHR,
         iC, iA, iE, iM, iR, iD, iEM, iES, iEMS, iEC,
         isMARG,
         MAKESCOM, MAKESACTSHR, MAKEBACT, MAKEBCOM, MAKEBACTSHR, MAKEBCOMSHR,
@@ -453,7 +513,9 @@ end
 Evaluate all GTAPv7 core equation residuals.
 Returns Dict mapping equation name → residual array (zero at solution).
 """
-function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
+function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C,
+                           ep::Union{Nothing,ElecPowerConfig}=nothing,
+                           epd::Union{Nothing,ElecPowerDerived}=nothing)
     nC  = length(s.COMM);   nA  = length(s.ACTS);   nR  = length(s.REG)
     nM  = length(s.MARG);   nE  = length(s.ENDW)
     nEM = length(s.ENDWM);  nES = length(s.ENDWS);  nEF = length(s.ENDWF)
@@ -499,9 +561,49 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                  for a in 1:nA, r in 1:nR]
 
     # E_qfa: composite intermediate demand for c by act. a (second level, ESUBC)
-    R[:E_qfa] = [v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
-                 d.ESUBC[a,r]*(v.pfa[c,a,r] - v.afa[c,a,r] - v.pint[a,r])
-                 for c in 1:nC, a in 1:nA, r in 1:nR]
+    # With GTAP-Power: electricity sub-sectors use a 3-level CES nest instead.
+    if ep === nothing
+        R[:E_qfa] = [v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
+                     d.ESUBC[a,r]*(v.pfa[c,a,r] - v.afa[c,a,r] - v.pint[a,r])
+                     for c in 1:nC, a in 1:nA, r in 1:nR]
+    else
+        qfa_arr = Array{Float64,3}(undef, nC, nA, nR)
+        for a in 1:nA, r in 1:nR
+            # Composite electricity effective price:
+            #   pfa_ely_eff[a,r] = Σ_{k∈ELEC_ALL} WELY[k,a,r] * (pfa[k] - afa[k])
+            pfa_ely_eff = sum(epd.WELY[k,a,r] * (v.pfa[k,a,r] - v.afa[k,a,r])
+                              for k in epd.idx_all; init=0.0)
+            # Base-load CES price index
+            pfa_ebl_eff = sum(epd.WEBL[k,a,r] * (v.pfa[k,a,r] - v.afa[k,a,r])
+                              for k in epd.idx_bl; init=0.0)
+            # Peak-load CES price index
+            pfa_epl_eff = sum(epd.WEPK[k,a,r] * (v.pfa[k,a,r] - v.afa[k,a,r])
+                              for k in epd.idx_pk; init=0.0)
+            # Top-nest term: ESUBC substitution between composite ely and other intermediates
+            top_nest = d.ESUBC[a,r] * (pfa_ely_eff - v.pint[a,r])
+
+            for c in 1:nC
+                pfa_eff_c = v.pfa[c,a,r] - v.afa[c,a,r]
+                if epd.is_bl[c]
+                    # Base-load: CES nest within base-load technologies
+                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
+                                     top_nest + ep.sigma_bl*(pfa_eff_c - pfa_ebl_eff)
+                elseif epd.is_pk[c]
+                    # Peak-load: CES nest within peak-load technologies
+                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
+                                     top_nest + ep.sigma_pk*(pfa_eff_c - pfa_epl_eff)
+                elseif epd.is_td[c]
+                    # T&D: Leontief with generation (no substitution within nest)
+                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] + top_nest
+                else
+                    # Standard non-electricity commodity: unchanged ESUBC
+                    qfa_arr[c,a,r] = v.qfa[c,a,r] + v.afa[c,a,r] - v.qint[a,r] +
+                                     d.ESUBC[a,r]*(pfa_eff_c - v.pint[a,r])
+                end
+            end
+        end
+        R[:E_qfa] = qfa_arr
+    end
 
     # E_pint: price of composite intermediate inputs
     R[:E_pint] = [v.pint[a,r] - sum(C.INTSHR[c,a,r]*(v.pfa[c,a,r]-v.afa[c,a,r])
@@ -529,11 +631,11 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                  for c in 1:nC, a in 1:nA, r in 1:nR]
 
     # E_pfd: domestic firm price = domestic supply price + firm input tax
-    R[:E_pfd] = [v.pfd[c,a,r] - v.pds[c,r] - v.tfd[c,a,r]
+    R[:E_pfd] = [v.pfd[c,a,r] - C.PFDSHR[c,a,r]*(v.pds[c,r] + v.tfd[c,a,r])
                  for c in 1:nC, a in 1:nA, r in 1:nR]
 
     # E_pfm: imported firm price = composite import price + firm import tax
-    R[:E_pfm] = [v.pfm[c,a,r] - v.pms[c,r] - v.tfm[c,a,r]
+    R[:E_pfm] = [v.pfm[c,a,r] - C.PFMSHR[c,a,r]*(v.pms[c,r] + v.tfm[c,a,r])
                  for c in 1:nC, a in 1:nA, r in 1:nR]
 
     # E_qo (zero pure profits):
@@ -545,6 +647,9 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                      sum(C.STC_comm[c,a,r]*(v.pfa[c,a,r]-v.afa[c,a,r]-v.aint[a,r]) for c in 1:nC) -
                      v.profitslack[a,r]
                      for a in 1:nA, r in 1:nR]
+
+    # GTAPv7-E / GTAP-Power: replace the production nests (see gtap_energy_v7.jl)
+    s.energy === nothing || energy_firm_residuals!(R, v, d, s, C)
 
     # ════════════════════════════════════════════════════════════════════
     # MODULE 2 – COMMODITY SUPPLY (CET supply, CES sourcing via make matrix)
@@ -558,7 +663,11 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                  for c in 1:nC, a in 1:nA, r in 1:nR]
 
     # E_po: average unit cost (tax-exclusive) of activity a
-    R[:E_po] = [v.po[a,r] - sum(C.MAKESACTSHR[c,a,r]*v.ps[c,a,r] for c in 1:nC)
+    # Inactive activities (no output anywhere in the make matrix) have no price
+    # information: E_po would duplicate E_qo_zero, so their output is pinned instead.
+    R[:E_po] = [C.MAKESCOM[a,r] > 0 ?
+                v.po[a,r] - sum(C.MAKESACTSHR[c,a,r]*v.ps[c,a,r] for c in 1:nC) :
+                v.qo[a,r]
                 for a in 1:nA, r in 1:nR]
 
     # E_ps: basic (post-tax) price = supplier price + output tax
@@ -667,8 +776,8 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                  for c in 1:nC, r in 1:nR]
 
     # E_ppd, E_ppm: private household prices (= supply/import prices + consumption taxes)
-    R[:E_ppd] = [v.ppd[c,r] - v.pds[c,r] - v.tpd[c,r] for c in 1:nC, r in 1:nR]
-    R[:E_ppm] = [v.ppm[c,r] - v.pms[c,r] - v.tpm[c,r] for c in 1:nC, r in 1:nR]
+    R[:E_ppd] = [v.ppd[c,r] - C.PPDSHR[c,r]*(v.pds[c,r] + v.tpd[c,r]) for c in 1:nC, r in 1:nR]
+    R[:E_ppm] = [v.ppm[c,r] - C.PPMSHR[c,r]*(v.pms[c,r] + v.tpm[c,r]) for c in 1:nC, r in 1:nR]
 
     # E_tpd, E_tpm: private consumption tax shifters
     R[:E_tpd] = [v.tpd[c,r] - v.tpdall[c,r] - v.tpreg[r] for c in 1:nC, r in 1:nR]
@@ -696,8 +805,8 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                  for c in 1:nC, r in 1:nR]
 
     # E_pgd, E_pgm: government prices
-    R[:E_pgd] = [v.pgd[c,r] - v.pds[c,r] - v.tgd[c,r] for c in 1:nC, r in 1:nR]
-    R[:E_pgm] = [v.pgm[c,r] - v.pms[c,r] - v.tgm[c,r] for c in 1:nC, r in 1:nR]
+    R[:E_pgd] = [v.pgd[c,r] - C.PGDSHR[c,r]*(v.pds[c,r] + v.tgd[c,r]) for c in 1:nC, r in 1:nR]
+    R[:E_pgm] = [v.pgm[c,r] - C.PGMSHR[c,r]*(v.pms[c,r] + v.tgm[c,r]) for c in 1:nC, r in 1:nR]
 
     # 5-3. Investment demand (Leontief: qia = qinv)
     # E_qia: investment demand for commodity c (Leontief)
@@ -717,8 +826,11 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                  for c in 1:nC, r in 1:nR]
 
     # E_pid, E_pim: investment prices
-    R[:E_pid] = [v.pid[c,r] - v.pds[c,r] - v.tid[c,r] for c in 1:nC, r in 1:nR]
-    R[:E_pim] = [v.pim[c,r] - v.pms[c,r] - v.tim[c,r] for c in 1:nC, r in 1:nR]
+    R[:E_pid] = [v.pid[c,r] - C.PIDSHR[c,r]*(v.pds[c,r] + v.tid[c,r]) for c in 1:nC, r in 1:nR]
+    R[:E_pim] = [v.pim[c,r] - C.PIMSHR[c,r]*(v.pms[c,r] + v.tim[c,r]) for c in 1:nC, r in 1:nR]
+
+    # GTAPv7-E: final-demand energy / electricity nests override the standard rows
+    C.ED === nothing || energy_demand_residuals!(R, v, d, s, C)
 
     # ════════════════════════════════════════════════════════════════════
     # MODULE 6 – TRADE, GOODS MARKET EQUILIBRIUM AND PRICES
@@ -733,7 +845,7 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
 
     # E_qxs: regional demand for disaggregated imports (Armington)
     # (dd = destination region, avoids shadowing the data struct d)
-    R[:E_qxs] = [v.qxs[c,ss,dd] - v.ams[c,ss,dd] - v.qms[c,dd] +
+    R[:E_qxs] = [v.qxs[c,ss,dd] + v.ams[c,ss,dd] - v.qms[c,dd] +
                  d.ESUBM[c]*(v.pmds[c,ss,dd] - v.ams[c,ss,dd] - v.pms[c,dd])
                  for c in 1:nC, ss in 1:nR, dd in 1:nR]
 
@@ -770,7 +882,7 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
 
     # 6-3. Trade prices
     # E_pfob: FOB export prices
-    R[:E_pfob] = [v.pfob[c,ss,dd] - v.pds[c,ss] + v.tx[c,ss] + v.txs[c,ss,dd]
+    R[:E_pfob] = [v.pfob[c,ss,dd] - v.pds[c,ss] - v.tx[c,ss] - v.txs[c,ss,dd]
                   for c in 1:nC, ss in 1:nR, dd in 1:nR]
 
     # E_pcif: FOB to CIF
@@ -791,7 +903,10 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                  for c in 1:nC, r in 1:nR]
 
     # E_pds: commodity market clearing (qc = domestic + exports + transport)
-    R[:E_pds] = [v.qc[c,r] - C.DSSHR[c,r]*v.qds[c,r] -
+    # Commodities with no supply in r: the clearing equation only repeats E_qc, so
+    # the (meaningless) price is pinned to zero instead.
+    R[:E_pds] = [C.VCB[c,r] <= 0 ? v.pds[c,r] :
+                 v.qc[c,r] - C.DSSHR[c,r]*v.qds[c,r] -
                  sum(C.XSSHR[c,r,d]*v.qxs[c,r,d] for d in 1:nR) -
                  (C.isMARG[c] ? C.STSHR[iM(s.COMM[c])::Int,r]*v.qst[iM(s.COMM[c])::Int,r] : 0.0) -
                  v.tradslack[c,r]
@@ -846,7 +961,8 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
                       for e in 1:nE, a in 1:nA, r in 1:nR]
 
     # E_peb (market clearing for endowments): qfe(e,a,r) = qes(e,a,r)
-    R[:E_peb] = [v.qfe[e,a,r] - v.qes[e,a,r] for e in 1:nE, a in 1:nA, r in 1:nR]
+    R[:E_peb] = [(C.MAKESCOM[a,r] <= 0 && s.ENDW[e] in s.ENDWF) ? v.peb[e,a,r] :
+                 v.qfe[e,a,r] - v.qes[e,a,r] for e in 1:nE, a in 1:nA, r in 1:nR]
 
     # ════════════════════════════════════════════════════════════════════
     # MODULE 8 – CAPITAL AND INVESTMENT
@@ -967,10 +1083,14 @@ function gtap_v7_residuals(v, d::GTAPDataV7, s::GTAPSetsV7, C)
 
     # E_qxw (nC,nR): qxw = Σ_s VFOBSHR[c,r,s]*qxs[c,r,s]
     # E_pxw (nC,nR): pxw = Σ_s VFOBSHR[c,r,s]*pfob[c,r,s]
-    VFOB_rsum = [max(sum(d.VFOB[c,r,:]), 1e-30) for c in 1:nC, r in 1:nR]
-    R[:E_qxw] = [v.qxw[c,r] - sum(d.VFOB[c,r,s]/VFOB_rsum[c,r] * v.qxs[c,r,s] for s in 1:nR)
+    # (margin commodities also include the supply of international transport, VST)
+    vst_(c,r) = C.isMARG[c] ? d.VST[C.iM(s.COMM[c])::Int, r] : 0.0
+    VFOB_rsum = [max(sum(d.VFOB[c,r,:]) + vst_(c,r), 1e-30) for c in 1:nC, r in 1:nR]
+    R[:E_qxw] = [v.qxw[c,r] - (sum(d.VFOB[c,r,s]*v.qxs[c,r,s] for s in 1:nR) +
+                               (C.isMARG[c] ? vst_(c,r)*v.qst[C.iM(s.COMM[c])::Int,r] : 0.0)) / VFOB_rsum[c,r]
                  for c in 1:nC, r in 1:nR]
-    R[:E_pxw] = [v.pxw[c,r] - sum(d.VFOB[c,r,s]/VFOB_rsum[c,r] * v.pfob[c,r,s] for s in 1:nR)
+    R[:E_pxw] = [v.pxw[c,r] - (sum(d.VFOB[c,r,s]*v.pfob[c,r,s] for s in 1:nR) +
+                               (C.isMARG[c] ? vst_(c,r)*v.pds[c,r] : 0.0)) / VFOB_rsum[c,r]
                  for c in 1:nC, r in 1:nR]
 
     return R

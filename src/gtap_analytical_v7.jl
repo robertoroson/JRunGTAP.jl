@@ -196,7 +196,7 @@ function eq_row_offsets_v7(s::GTAPSetsV7)
     sz  = core_eq_sizes_v7(s)
     off = Dict{Symbol,Int}()
     cursor = 1
-    for nm in CORE_EQ_NAMES_V7
+    for nm in core_eq_names_v7(s)
         off[nm] = cursor
         cursor  += prod(sz[nm])
     end

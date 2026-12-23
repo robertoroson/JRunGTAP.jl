@@ -51,7 +51,11 @@ function update_data_euler_v7(d::GTAPDataV7, dx, s::GTAPSetsV7)
     VDFP_new = copy(d.VDFP)
     VMFB_new = copy(d.VMFB)
     VMFP_new = copy(d.VMFP)
+    VDFPNC_new = copy(d.VDFPNC)
+    VMFPNC_new = copy(d.VMFPNC)
     for c in 1:nC, a in 1:nA, r in 1:nR
+        VDFPNC_new[c,a,r] *= scl(dx.pds[c,r] + dx.tfd[c,a,r], dx.qfd[c,a,r])
+        VMFPNC_new[c,a,r] *= scl(dx.pms[c,r] + dx.tfm[c,a,r], dx.qfm[c,a,r])
         VDFB_new[c,a,r] *= scl(dx.pfd[c,a,r], dx.qfd[c,a,r])
         VDFP_new[c,a,r] *= scl(dx.pfd[c,a,r], dx.qfd[c,a,r])
         VMFB_new[c,a,r] *= scl(dx.pfm[c,a,r], dx.qfm[c,a,r])
@@ -59,20 +63,26 @@ function update_data_euler_v7(d::GTAPDataV7, dx, s::GTAPSetsV7)
     end
 
     # ── Household consumption ──────────────────────────────────────────────
-    VDPB_new = d.VDPB .* scl.(dx.ppd, dx.qpd)
-    VMPB_new = d.VMPB .* scl.(dx.ppm, dx.qpm)
+    VDPPNC_new = d.VDPPNC .* scl.(dx.pds .+ dx.tpd, dx.qpd)
+    VMPPNC_new = d.VMPPNC .* scl.(dx.pms .+ dx.tpm, dx.qpm)
+    VDGPNC_new = d.VDGPNC .* scl.(dx.pds .+ dx.tgd, dx.qgd)
+    VMGPNC_new = d.VMGPNC .* scl.(dx.pms .+ dx.tgm, dx.qgm)
+    VDIPNC_new = d.VDIPNC .* scl.(dx.pds .+ dx.tid, dx.qid)
+    VMIPNC_new = d.VMIPNC .* scl.(dx.pms .+ dx.tim, dx.qim)
+    VDPB_new = d.VDPB .* scl.(dx.pds, dx.qpd)
+    VMPB_new = d.VMPB .* scl.(dx.pms, dx.qpm)
     VDPP_new = d.VDPP .* scl.(dx.ppd, dx.qpd)
     VMPP_new = d.VMPP .* scl.(dx.ppm, dx.qpm)
 
     # ── Government consumption ─────────────────────────────────────────────
-    VDGB_new = d.VDGB .* scl.(dx.pgd, dx.qgd)
-    VMGB_new = d.VMGB .* scl.(dx.pgm, dx.qgm)
+    VDGB_new = d.VDGB .* scl.(dx.pds, dx.qgd)
+    VMGB_new = d.VMGB .* scl.(dx.pms, dx.qgm)
     VDGP_new = d.VDGP .* scl.(dx.pgd, dx.qgd)
     VMGP_new = d.VMGP .* scl.(dx.pgm, dx.qgm)
 
     # ── Investment ─────────────────────────────────────────────────────────
-    VDIB_new = d.VDIB .* scl.(dx.pid, dx.qid)
-    VMIB_new = d.VMIB .* scl.(dx.pim, dx.qim)
+    VDIB_new = d.VDIB .* scl.(dx.pds, dx.qid)
+    VMIB_new = d.VMIB .* scl.(dx.pms, dx.qim)
     VDIP_new = d.VDIP .* scl.(dx.pid, dx.qid)
     VMIP_new = d.VMIP .* scl.(dx.pim, dx.qim)
 
@@ -100,8 +110,8 @@ function update_data_euler_v7(d::GTAPDataV7, dx, s::GTAPSetsV7)
 
     # ── Saving and capital ────────────────────────────────────────────────
     SAVE_new  = d.SAVE  .* scl.(dx.psave, dx.qsave)
-    VKB_new   = d.VKB   .* (1.0 .+ dx.kb   ./ 100.0)
-    VDEP_new  = d.VDEP  .* (1.0 .+ dx.pinv ./ 100.0)
+    VKB_new   = d.VKB   .* scl.(dx.pinv, dx.kb)   # VKB = pinv*kb
+    VDEP_new  = d.VDEP  .* scl.(dx.pinv, dx.kb)   # VDEP = pinv*kb
 
     return GTAPDataV7(
         SAVE_new, VDPB_new, VMPB_new, VDPP_new, VMPP_new,
@@ -112,9 +122,11 @@ function update_data_euler_v7(d::GTAPDataV7, dx, s::GTAPSetsV7)
         VDFB_new, VDFP_new, VMFB_new, VMFP_new,
         VXSB_new, VFOB_new, VCIF_new, VMSB_new,
         VST_new, VTMFSD_new,
-        VKB_new, VDEP_new, d.DPARSUM,
+        VKB_new, VDEP_new, d.DPARSUM .* (1.0 .+ dx.dpsum ./ 100.0),   # Update DPARSUM = dpsum
         d.ESUBT, d.ESUBC, d.ESUBVA, d.ETRAQ, d.ESUBQ,
         d.ESUBD, d.ESUBM, d.ESUBG, d.ESUBS, d.ETRAE,
         d.INCPAR, d.SUBPAR, d.RORFLEX, d.RORDELTA, d.ENDOWFLAG,
+        VDFPNC_new, VMFPNC_new,
+        VDPPNC_new, VMPPNC_new, VDGPNC_new, VMGPNC_new, VDIPNC_new, VMIPNC_new,
     )
 end

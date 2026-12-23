@@ -190,7 +190,53 @@ function load_from_zip_v7(zippath::String)
         )
     end
 
-    s = build_sets_v7(REG, COMM, ACTS, MARG, ENDW, ENDOWFLAG_int, ECAP)
+    # ── GTAPv7-E / GTAP-Power detection ────────────────────────────────────────
+    # Energy mode is used when the files carry the Power nest sets and the
+    # energy elasticity headers (ELYF, EBLF, EPLF, EGNF in sets; EFEN in parameters).
+    energy_mode = all(h -> gn(h, nothing) !== nothing, ("ELYF", "EBLF", "EPLF", "EGNF", "EFEN"))
+    energy = nothing
+    if energy_mode
+        DCOM = Vector{String}(g("DCOM")); MCOM = Vector{String}(g("MCOM"))
+        mapped(names) = unique([MCOM[i] for i in eachindex(DCOM) if lowercase(DCOM[i]) in names])
+        sv(h) = Vector{String}(g(h))
+        shape_par(h) = begin
+            v = gn(h, nothing)
+            v === nothing ? zeros(nA, nR) : reshape(Float64.(v), nA, nR)
+        end
+        energy = build_energy_nest_v7(COMM, ENDW, ECAP,
+                    mapped(("coa",)), mapped(("gas", "gdt")), mapped(("oil", "p_c")),
+                    sv("ELYF"), sv("EGNF"), sv("EBLF"), sv("EPLF"), shape_par)
+        # ── final-demand energy nests (private / government / investment) ──
+        parv(h) = (v = gn(h, nothing); v === nothing ? zeros(nR) : vec(Float64.(v)))
+        egy = sv("EGY")
+        topp = sv("TOPP")
+        mk(sets, withneny, sig, topsig, kind, topn=String[]) =
+            build_demand_nest_v7(COMM, egy, sets, withneny, sig, topsig, kind, topn)
+        dem = (
+          p = mk((sv("ENYP"), sv("ELYP"), sv("EGNP"), sv("EBLP"), sv("EPLP")), false,
+                 Dict("eny"=>parv("EPEN"), "ely"=>parv("EPEL"), "egen"=>parv("EPEG"),
+                      "ebl"=>parv("EPEB"), "epl"=>parv("EPEP")), zeros(nR), :cde, topp),
+          g = mk((sv("ENYG"), sv("ELYG"), sv("EGNG"), sv("EBLG"), sv("EPLG")), true,
+                 Dict("eny"=>parv("EGEN"), "ely"=>parv("EGEL"), "egen"=>parv("EGEG"),
+                      "ebl"=>parv("EGEB"), "epl"=>parv("EGEP"), "neny"=>parv("EGNN")),
+                 parv("EGUG"), :ces),
+          i = mk((sv("ENYI"), sv("ELYI"), sv("EGNI"), sv("EBLI"), sv("EPLI")), true,
+                 # NB: gtapv7-ep.tab E_qia2..E_qia5 (investment ely/egen/ebl/epl nests) read
+                 #   qia(c) = qia(parent) - ELI*[qia(c) - qia(parent)]   (qia where pia is meant),
+                 # which reduces to qia(c) = qia(parent): Leontief whatever ELI is. RunGTAP's
+                 # results follow that, so the elasticities are set to 0 here.
+                 Dict("eny"=>parv("EIEN"), "ely"=>zeros(nR), "egen"=>zeros(nR),
+                      "ebl"=>zeros(nR), "epl"=>zeros(nR), "neny"=>parv("EINN")),
+                 zeros(nR), :leontief))
+        # every top-level commodity of the private nest must be in TOPP
+        for c in eachindex(COMM)
+            dem.p.comm_parent[c] == 0 && !any(it -> it == (1, c), dem.p.top_items) &&
+                error("Private nest: commodity $(COMM[c]) is neither in TOPP nor in the energy nests")
+        end
+        energy = with_demand_v7(energy, dem)
+        @info "GTAPv7-E / GTAP-Power energy nests activated"
+    end
+    s = build_sets_v7(REG, COMM, ACTS, MARG, ENDW, ENDOWFLAG_int, ECAP; energy=energy)
 
     # ── Helper: ensure array has expected shape ────────────────────────────────
     function _reshape_to(arr, shape, header)
@@ -256,7 +302,17 @@ function load_from_zip_v7(zippath::String)
     # SAVE, VKB, VDEP, DPARSUM: present in GTAP12-SA style archives; absent in newer
     # GTAPAgg3 archives.  Derive from available data when not stored explicitly.
 
-    SUBPAR_arr = _reshape_to(Float64.(g("SUBP")), (nC, nR), "SUBP")
+    # GTAPv7-E stores INCP/SUBP over the consumption top-nest set (TOPP, e.g. 5x10),
+    # not over COMM. Until the private-demand energy nests are implemented
+    # (stage 2) the commodity-level INC1/SUB1 arrays are used as placeholders.
+    _cdepar(h, alt) = begin
+        v = gn(h, nothing)
+        nT = energy === nothing ? nC : length(energy.dem.p.top_items)
+        (energy !== nothing && v !== nothing && length(v) == nT*nR) ? reshape(Float64.(v), nT, nR) :
+        (v !== nothing && length(v) == nC*nR) ? _reshape_to(Float64.(v), (nC, nR), h) :
+            error("Header '$h' has unexpected size")
+    end
+    SUBPAR_arr = _cdepar("SUBP", "SUB1")
 
     DPARSUM = if gn("DPSM", nothing) !== nothing
         vec(Float64.(g("DPSM")))
@@ -342,7 +398,7 @@ function load_from_zip_v7(zippath::String)
     ESUBC   = _reshape_to(ESUBC_raw, (nA, nR), "ESBC")
 
     # ESUBVA (among primary factors in VA bundle)
-    ESUBVA  = _reshape_to(Float64.(g("ESBV")), (nA, nR), "ESBV")
+    ESUBVA  = _reshape_to(_try(zeros(nA, nR), "ESBV"), (nA, nR), "ESBV")  # absent in GTAPv7-E
 
     # ETRAQ (CET output transformation elasticity, negative by convention)
     ETRAQ   = _reshape_to(Float64.(g("ETRQ")), (nA, nR), "ETRQ")
@@ -383,8 +439,8 @@ function load_from_zip_v7(zippath::String)
               fill(Float64.(ESUBS_raw)[1], nM)   # scalar → broadcast to (nM,)
 
     ETRAE   = _reshape_to(Float64.(g("ETRE")), (nE, nR), "ETRE")
-    INCPAR  = _reshape_to(Float64.(g("INCP")), (nC, nR), "INCP")
-    SUBPAR  = _reshape_to(Float64.(g("SUBP")), (nC, nR), "SUBP")
+    INCPAR  = _cdepar("INCP", "INC1")
+    SUBPAR  = SUBPAR_arr
     # RFLX (ROR flexibility): scalar or (nR,); default 1.0 when absent.
     RORFLEX_raw = gn("RFLX", nothing)
     RORFLEX = if RORFLEX_raw !== nothing
@@ -407,6 +463,14 @@ function load_from_zip_v7(zippath::String)
         ESUBT, ESUBC, ESUBVA, ETRAQ, ESUBQ,
         ESUBD, ESUBM, ESUBG_r, ESUBS, ETRAE,
         INCPAR, SUBPAR, RORFLEX, RORDELTA, ENDOWFLAG_int,
+        (gn("DFNC", nothing) !== nothing ? _reshape_to(Float64.(g("DFNC")), (nC, nA, nR), "DFNC") : copy(VDFP_arr)),
+        (gn("MFNC", nothing) !== nothing ? _reshape_to(Float64.(g("MFNC")), (nC, nA, nR), "MFNC") : copy(VMFP)),
+        (gn("DPNC", nothing) !== nothing ? _reshape_to(Float64.(g("DPNC")), (nC, nR), "DPNC") : copy(VDPP)),
+        (gn("MPNC", nothing) !== nothing ? _reshape_to(Float64.(g("MPNC")), (nC, nR), "MPNC") : copy(VMPP)),
+        (gn("DGNC", nothing) !== nothing ? _reshape_to(Float64.(g("DGNC")), (nC, nR), "DGNC") : copy(VDGP)),
+        (gn("MGNC", nothing) !== nothing ? _reshape_to(Float64.(g("MGNC")), (nC, nR), "MGNC") : copy(VMGP)),
+        (gn("DINC", nothing) !== nothing ? _reshape_to(Float64.(g("DINC")), (nC, nR), "DINC") : copy(VDIP)),
+        (gn("MINC", nothing) !== nothing ? _reshape_to(Float64.(g("MINC")), (nC, nR), "MINC") : copy(VMIP)),
     )
 
     C = compute_derived_v7(d, s)

@@ -65,9 +65,7 @@ def read_har(fname):
                 continue
             if rtype not in ('RE', '2R', '2I', '1C'):
                 continue
-            # RESP arrays store data in non-standard format; skip them gracefully.
-            if rtype4 == 'RESP':
-                continue
+            is_sparse = (rtype4 == 'RESP')
 
             # ── Record 3: array element info ────────────────────────────
             # Layout: [4 pad][n_named_sets int][?][ndim int][name 12B][1][setname 8B]...
@@ -117,6 +115,35 @@ def read_har(fname):
                             named_set_sizes.append(sz)
                     except Exception:
                         pass
+
+            # ── Sparse (RESP) arrays: info record, then 1-based linear indices
+            # and float32 values, possibly spread over several pages.
+            if is_sparse:
+                info, _ = rrec(f)
+                if info is None:
+                    break
+                nnz = struct.unpack_from('<i', info, 4)[0]
+                got_i, got_v, n_got = [], [], 0
+                while True:
+                    drec, dlen = rrec(f)
+                    if drec is None:
+                        break
+                    cnt = struct.unpack_from('<i', drec, 12)[0]
+                    if cnt > 0:
+                        got_i.append(np.frombuffer(drec, dtype='<i4', count=cnt, offset=16))
+                        got_v.append(np.frombuffer(drec, dtype='<f4', count=cnt,
+                                                   offset=16 + 4 * cnt).astype(np.float64))
+                        n_got += cnt
+                    if n_got >= nnz:
+                        break
+                if len(named_set_sizes) != ndim or ndim == 0:
+                    continue
+                shape = tuple(named_set_sizes)
+                flat = np.zeros(int(np.prod(shape)))
+                if n_got:
+                    flat[np.concatenate(got_i) - 1] = np.concatenate(got_v)
+                arrays[name] = flat.reshape(shape, order='F')
+                continue
 
             # ── Shape record ──────────────────────────────────────────────
             shape_rec, _ = rrec(f)

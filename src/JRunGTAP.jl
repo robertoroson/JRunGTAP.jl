@@ -12,6 +12,9 @@ include("gtap_names.jl")
 include("gtap_euler.jl")
 
 # ── v7 infrastructure ─────────────────────────────────────────────────────────
+include("gtap_power_v7.jl")
+include("gtap_energy_v7.jl")
+include("gtap_energy_demand_v7.jl")
 include("gtap_v7.jl")
 include("gtap_names_v7.jl")
 include("gtap_pack_v7.jl")
@@ -27,6 +30,7 @@ include("RunGTAP_core.jl")
 export
     # Types
     Swap, Shock, GTAPExperiment, GTAPSolution, GTAPSolutionV7,
+    ElecPowerConfig,
     # Data loading
     load_data, load_data_v7,
     # Experiment setup
