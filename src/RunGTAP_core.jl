@@ -122,7 +122,9 @@ function _print_data_summary(sdc)
 end
 
 reload_data!() = (_DATA_CACHE[] = nothing; _JACOBIAN_CACHE[] = nothing;
-                  _ZIP_CACHE[] = nothing; nothing)
+                  _ZIP_CACHE[] = nothing;
+                  _DATA_CACHE_V7[] = nothing; _JACOBIAN_CACHE_V7[] = nothing;
+                  _ZIP_CACHE_V7[] = nothing; _LAST_ZIP[] = nothing; nothing)
 
 # ── (b2) GTAPv7 data loading ──────────────────────────────────────────────────
 
@@ -1841,6 +1843,15 @@ end
 
 # ── Interactive runner ────────────────────────────────────────────────────────
 
+const _LAST_ZIP = Ref{Union{Nothing,String}}(nothing)   # interactive runner
+
+# Read one answer; stop (instead of re-prompting forever) if the input has ended.
+function _prompt_line()
+    line = readline(keep = true)
+    isempty(line) && error("Input ended — interactive run aborted.")
+    String(strip(line))
+end
+
 """
     run_gtap_interactive() → GTAPSolution
 
@@ -1852,22 +1863,19 @@ function run_gtap_interactive()
     println("  JRunGTAP — interactive experiment runner")
     println("═"^60)
 
-    # ── Zip path: ask once; cache for subsequent calls ───────────────────────
+    # ── Zip path: asked on every call; Enter keeps the one used last ─────────
     local zippath
-    if _ZIP_CACHE[] !== nothing
-        zippath = _ZIP_CACHE[]
-        println("\n  (zip cached — $(basename(zippath)))")
-    elseif _ZIP_CACHE_V7[] !== nothing
-        zippath = _ZIP_CACHE_V7[]
-        println("\n  (zip cached — $(basename(zippath)))")
-    else
-        while true
-            print("\n  GTAPAgg3 zip file : ")
-            zippath = String(strip(readline()))
-            isfile(zippath) && break
-            println("  ✗  File not found: \"$zippath\"  — please try again.")
-        end
+    while true
+        last = _LAST_ZIP[]
+        hint = last === nothing ? "" : " [Enter = $(basename(last))]"
+        print("\n  GTAPAgg3 zip file$hint : ")
+        answer = _prompt_line()
+        zippath = isempty(answer) && last !== nothing ? last : answer
+        isfile(zippath) && break
+        println("  ✗  File not found: \"$zippath\"  — please try again.")
     end
+    zippath = abspath(zippath)          # same form as the data-cache key
+    _LAST_ZIP[] = zippath
 
     # ── Experiment name → parse config → load data → solve ──────────────────
     local sol
@@ -1876,7 +1884,7 @@ function run_gtap_interactive()
         local cfgfile
         while true
             print("\n  Experiment name : ")
-            name = String(strip(readline()))
+            name = _prompt_line()
             isempty(name) && (name = "experiment")
             # Accept .cfg (native), .cmf, or .exp (GEMPACK formats)
             found = findfirst(ext -> isfile(name * ext), [".cfg", ".cmf", ".exp"])

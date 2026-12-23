@@ -53,6 +53,18 @@ function var_domains(s::GTAPSetsV7; lowercase::Bool = true)
         :dpgov       => [R],
         :dpsave      => [R],
         :dppriv      => [R],
+        # ── Exogenous components, by their TABLO names ─────────────────────────
+        :aosec       => [A],         :aoreg       => [R],         :aoall       => [A, R],
+        :avasec      => [A],         :avareg      => [R],         :avaall      => [A, R],
+        :afcom       => [C],         :afsec       => [A],         :afreg       => [R],
+        :afall       => [C, A, R],
+        :afecom      => [E],         :afesec      => [A],         :afereg      => [R],
+        :afeall      => [E, A, R],
+        :aintsec     => [A],         :aintreg     => [R],         :aintall     => [A, R],
+        :au          => [R],         :atall       => [M, C, R, R],
+        :tpdall      => [C, R],      :tpmall      => [C, R],
+        :endwslack   => [EMS, R],    :tradslack   => [C, R],      :profitslack => [A, R],
+        :incomeslack => [R],         :cgdslack    => [R],         :psaveslack  => [R],
         # ── Firm-level quantities and prices ───────────────────────────────────
         :qo          => [A, R],
         :po          => [A, R],
