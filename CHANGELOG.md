@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-12-23
+
+- Licensed under the MIT License. No code changes.
+
 ## 0.2.0 — 2026-12-23
 
 **Results differ from 0.1.0**, because errors in both model versions are fixed.

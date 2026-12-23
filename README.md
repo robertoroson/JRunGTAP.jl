@@ -38,6 +38,8 @@ Version 7 introduces several key model extensions relative to v6.2:
 
 | Path | Description |
 |---|---|
+| `LICENSE` | MIT License |
+| `CHANGELOG.md` | Changes in each release |
 | `Project.toml` | Julia package manifest (`JRunGTAP v0.1.0`; only external dep: PyCall) |
 | `RunGTAP.jl` / `jrungtap.jl` | Backward-compat shims — activate the package env and re-export via `using JRunGTAP` |
 | `templates/template.cfg` | Template experiment config file with documentation |
@@ -482,4 +484,6 @@ Capital stock (`VKB`), depreciation (`VDEP`), and net savings (`SAVE`) are read 
 
 ## License
 
-This code is released for academic and research use. The underlying GTAP model structure and data are subject to the terms of the [GTAP Data Base license](https://www.gtap.agecon.purdue.edu/databases/default.asp).
+JRunGTAP is released under the [MIT License](LICENSE).
+
+The licence covers this code only. GTAP data are not included and remain subject to the terms of the [GTAP Data Base license](https://www.gtap.agecon.purdue.edu/databases/default.asp).
