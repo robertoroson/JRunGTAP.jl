@@ -17,105 +17,97 @@
 """
     update_data_euler(d, dx, s) → GTAPData
 
-Scale all value flows in `d` by their sub-step price+quantity % changes in `dx`.
-Elasticities, CDE parameters, VKB, VDEP, and SLUG are held constant.
+Scale all value flows in `d` by their sub-step price+quantity % changes in `dx`,
+following the `Update` statements of GTAP.TAB. Market-value flows use market
+prices (pm, pim, pmes); agent-value flows use agent prices. Elasticities and CDE
+expansion/substitution parameters are held constant.
 """
 function update_data_euler(d::GTAPData, dx::Vector{Float64}, s::GTAPSets)
 
-    nT = length(s.TRAD_COMM)
-    nE = length(s.ENDW_COMM)
-    nR = length(s.REG)
-    nP = length(s.PROD_COMM)
-    nM = length(s.MARG_COMM)
+    nT = length(s.TRAD_COMM); nE = length(s.ENDW_COMM); nR = length(s.REG)
+    nP = length(s.PROD_COMM); nM = length(s.MARG_COMM)
 
-    # ── Extract % change variables from sub-step solution ──────────────────
-    ps_all = get_variable(dx, :ps,     s)   # (nNS, nR)  supply prices
-    pfob_  = get_variable(dx, :pfob,   s)   # (nT, nR, nR)
-    pcif_  = get_variable(dx, :pcif,   s)   # (nT, nR, nR)
-    pms_   = get_variable(dx, :pms,    s)   # (nT, nR, nR)
-    qxs_   = get_variable(dx, :qxs,    s)   # (nT, nR, nR)
-    pfe_   = get_variable(dx, :pfe,    s)   # (nE, nP, nR)
-    qfe_   = get_variable(dx, :qfe,    s)   # (nE, nP, nR)
-    pfd_   = get_variable(dx, :pfd,    s)   # (nT, nP, nR)
-    qfd_   = get_variable(dx, :qfd,    s)   # (nT, nP, nR)
-    pfm_   = get_variable(dx, :pfm,    s)   # (nT, nP, nR)
-    qfm_   = get_variable(dx, :qfm,    s)   # (nT, nP, nR)
-    ppd_   = get_variable(dx, :ppd,    s)   # (nT, nR)
-    qpd_   = get_variable(dx, :qpd,    s)   # (nT, nR)
-    ppm_   = get_variable(dx, :ppm,    s)   # (nT, nR)
-    qpm_   = get_variable(dx, :qpm,    s)   # (nT, nR)
-    pgd_   = get_variable(dx, :pgd,    s)   # (nT, nR)
-    qgd_   = get_variable(dx, :qgd,    s)   # (nT, nR)
-    pgm_   = get_variable(dx, :pgm,    s)   # (nT, nR)
-    qgm_   = get_variable(dx, :qgm,    s)   # (nT, nR)
-    psave_ = get_variable(dx, :psave,  s)   # (nR,)
-    qsave_ = get_variable(dx, :qsave,  s)   # (nR,)
-    pt_    = get_variable(dx, :pt,     s)   # (nM,)
-    qst_   = get_variable(dx, :qst,    s)   # (nM, nR)
-    ptrans_= get_variable(dx, :ptrans, s)   # (nT, nR, nR)
-    qtmfsd_= get_variable(dx, :qtmfsd, s)  # (nM, nT, nR, nR)
+    gv(nm) = get_variable(dx, nm, s)
 
-    # Domestic supply price for traded goods: ps_all rows nE+1 … nE+nT
-    pds = ps_all[nE+1:nE+nT, :]   # (nT, nR)
+    iT  = [findfirst(==(c), s.NSAV_COMM) for c in s.TRAD_COMM]   # NSAV rows
+    iE  = [findfirst(==(e), s.NSAV_COMM) for e in s.ENDW_COMM]
+    iMT = [findfirst(==(m), s.TRAD_COMM) for m in s.MARG_COMM]
 
-    # Shorthand: scale array V by (1 + (dP + dQ)/100) element-wise
-    upd(V, dP, dQ) = V .* (1 .+ (dP .+ dQ) ./ 100)
+    pm_all, ps_all = gv(:pm), gv(:ps)
+    pm   = pm_all[iT, :]          # (nT,nR) domestic market prices
+    pim  = gv(:pim)
+    ppd, ppm, pgd, pgm = gv(:ppd), gv(:ppm), gv(:pgd), gv(:pgm)
+    qpd, qpm, qgd, qgm = gv(:qpd), gv(:qpm), gv(:qgd), gv(:qgm)
+    pfd, pfm, qfd, qfm = gv(:pfd), gv(:pfm), gv(:qfd), gv(:qfm)
+    pfe, qfe           = gv(:pfe), gv(:qfe)
+    qxs, qst, qtm      = gv(:qxs), gv(:qst), gv(:qtmfsd)
+    pfob, pcif, pms, pt = gv(:pfob), gv(:pcif), gv(:pms), gv(:pt)
+    pmes_slug          = gv(:pmes_slug)
 
-    # ── Trade flows ─────────────────────────────────────────────────────────
-    # Physical quantity = qxs[i,r,s]; priced differently per flow type
-    new_VXMD = [d.VXMD[i,r,ss] * (1 + (pds[i,r]       + qxs_[i,r,ss]) / 100)
-                for i in 1:nT, r in 1:nR, ss in 1:nR]
-    new_VXWD = [d.VXWD[i,r,ss] * (1 + (pfob_[i,r,ss]  + qxs_[i,r,ss]) / 100)
-                for i in 1:nT, r in 1:nR, ss in 1:nR]
-    new_VIWS = [d.VIWS[i,r,ss] * (1 + (pcif_[i,r,ss]  + qxs_[i,r,ss]) / 100)
-                for i in 1:nT, r in 1:nR, ss in 1:nR]
-    new_VIMS = [d.VIMS[i,r,ss] * (1 + (pms_[i,r,ss]   + qxs_[i,r,ss]) / 100)
-                for i in 1:nT, r in 1:nR, ss in 1:nR]
+    u(v, dP, dQ) = v * (1 + (dP + dQ) / 100)
 
-    # ── Factor payments ──────────────────────────────────────────────────────
-    new_VFM  = upd(d.VFM,  pfe_, qfe_)   # (nE, nP, nR) at market prices
-    new_EVFA = upd(d.EVFA, pfe_, qfe_)   # (nE, nP, nR) at agent prices
-    # EVOA[e,r] = total endowment income = Σ_j VFM[e,j,r]
-    new_EVOA = dropdims(sum(new_VFM, dims=2), dims=2)   # (nE, nR)
+    # ── Trade ───────────────────────────────────────────────────────────────
+    VXMD = [u(d.VXMD[i,r,ss], pm[i,r],       qxs[i,r,ss]) for i in 1:nT, r in 1:nR, ss in 1:nR]
+    VXWD = [u(d.VXWD[i,r,ss], pfob[i,r,ss],  qxs[i,r,ss]) for i in 1:nT, r in 1:nR, ss in 1:nR]
+    VIWS = [u(d.VIWS[i,r,ss], pcif[i,r,ss],  qxs[i,r,ss]) for i in 1:nT, r in 1:nR, ss in 1:nR]
+    VIMS = [u(d.VIMS[i,r,ss], pms[i,r,ss],   qxs[i,r,ss]) for i in 1:nT, r in 1:nR, ss in 1:nR]
 
-    # ── Intermediate inputs ──────────────────────────────────────────────────
-    new_VDFM = upd(d.VDFM, pfd_, qfd_)   # (nT, nP, nR)
-    new_VDFA = upd(d.VDFA, pfd_, qfd_)
-    new_VIFM = upd(d.VIFM, pfm_, qfm_)
-    new_VIFA = upd(d.VIFA, pfm_, qfm_)
+    # ── Primary factors ─────────────────────────────────────────────────────
+    VFM  = copy(d.VFM)
+    EVFA = copy(d.EVFA)
+    for e in 1:nE
+        is = findfirst(==(s.ENDW_COMM[e]), s.ENDWS_COMM)    # sluggish?
+        for j in 1:nP, r in 1:nR
+            price = is === nothing ? pm_all[iE[e],r] : pmes_slug[is,j,r]
+            VFM[e,j,r]  = u(d.VFM[e,j,r],  price,      qfe[e,j,r])
+            EVFA[e,j,r] = u(d.EVFA[e,j,r], pfe[e,j,r], qfe[e,j,r])
+        end
+    end
+    # EVOA = ps*qo. Endowment qo follows from market clearing: VFM-weighted qfe.
+    EVOA = copy(d.EVOA)
+    for e in 1:nE, r in 1:nR
+        tot = sum(@view d.VFM[e,:,r])
+        qo  = tot > 0 ? sum(d.VFM[e,j,r] * qfe[e,j,r] for j in 1:nP) / tot : 0.0
+        EVOA[e,r] = u(d.EVOA[e,r], ps_all[iE[e],r], qo)
+    end
 
-    # ── Final demand ─────────────────────────────────────────────────────────
-    new_VDPM = upd(d.VDPM, ppd_, qpd_)   # (nT, nR)
-    new_VDPA = upd(d.VDPA, ppd_, qpd_)
-    new_VIPM = upd(d.VIPM, ppm_, qpm_)
-    new_VIPA = upd(d.VIPA, ppm_, qpm_)
-    new_VDGM = upd(d.VDGM, pgd_, qgd_)
-    new_VDGA = upd(d.VDGA, pgd_, qgd_)
-    new_VIGM = upd(d.VIGM, pgm_, qgm_)
-    new_VIGA = upd(d.VIGA, pgm_, qgm_)
+    # ── Intermediate (incl. investment column) ──────────────────────────────
+    VDFM = [u(d.VDFM[i,j,r], pm[i,r],    qfd[i,j,r]) for i in 1:nT, j in 1:nP, r in 1:nR]
+    VIFM = [u(d.VIFM[i,j,r], pim[i,r],   qfm[i,j,r]) for i in 1:nT, j in 1:nP, r in 1:nR]
+    VDFA = [u(d.VDFA[i,j,r], pfd[i,j,r], qfd[i,j,r]) for i in 1:nT, j in 1:nP, r in 1:nR]
+    VIFA = [u(d.VIFA[i,j,r], pfm[i,j,r], qfm[i,j,r]) for i in 1:nT, j in 1:nP, r in 1:nR]
 
-    # ── Savings ──────────────────────────────────────────────────────────────
-    new_SAVE = d.SAVE .* (1 .+ (psave_ .+ qsave_) ./ 100)
+    # ── Final demand ────────────────────────────────────────────────────────
+    VDPM = u.(d.VDPM, pm,  qpd);   VDPA = u.(d.VDPA, ppd, qpd)
+    VIPM = u.(d.VIPM, pim, qpm);   VIPA = u.(d.VIPA, ppm, qpm)
+    VDGM = u.(d.VDGM, pm,  qgd);   VDGA = u.(d.VDGA, pgd, qgd)
+    VIGM = u.(d.VIGM, pim, qgm);   VIGA = u.(d.VIGA, pgm, qgm)
 
-    # ── Transport margins ────────────────────────────────────────────────────
-    new_VST    = upd(d.VST, pt_,  qst_)   # (nM, nR)
-    new_VTMFSD = [d.VTMFSD[m,i,r,ss] * (1 + (ptrans_[i,r,ss] + qtmfsd_[m,i,r,ss]) / 100)
-                  for m in 1:nM, i in 1:nT, r in 1:nR, ss in 1:nR]
+    # ── Saving, capital, preferences ────────────────────────────────────────
+    SAVE    = u.(d.SAVE, gv(:psave), gv(:qsave))
+    VKB     = u.(d.VKB,  gv(:pcgds), gv(:kb))
+    VDEP    = u.(d.VDEP, gv(:pcgds), gv(:kb))
+    DPARSUM = u.(d.DPARSUM, gv(:dpsum), 0.0)
+
+    # ── Transport margins ───────────────────────────────────────────────────
+    VST    = [u(d.VST[m,r], pm[iMT[m],r], qst[m,r]) for m in 1:nM, r in 1:nR]
+    VTMFSD = [u(d.VTMFSD[m,i,r,ss], pt[m], qtm[m,i,r,ss])
+              for m in 1:nM, i in 1:nT, r in 1:nR, ss in 1:nR]
 
     GTAPData(
-        new_SAVE,
-        new_VDGA, new_VDGM, new_VIGA, new_VIGM,
-        new_VDPA, new_VDPM, new_VIPA, new_VIPM,
-        new_EVOA,
-        new_EVFA,
-        new_VDFA, new_VDFM, new_VIFA, new_VIFM,
-        new_VFM,
-        new_VXMD, new_VXWD, new_VIWS, new_VIMS,
-        new_VST,
-        new_VTMFSD,
-        d.VKB,          # capital stock: fixed in comparative statics
-        d.VDEP,         # depreciation: fixed
-        d.DPARSUM,      # CDE distribution params: fixed
+        SAVE,
+        VDGA, VDGM, VIGA, VIGM,
+        VDPA, VDPM, VIPA, VIPM,
+        EVOA,
+        EVFA,
+        VDFA, VDFM, VIFA, VIFM,
+        VFM,
+        VXMD, VXWD, VIWS, VIMS,
+        VST,
+        VTMFSD,
+        VKB,
+        VDEP,
+        DPARSUM,
         d.ESUBD, d.ESUBT, d.ESUBVA, d.ESUBM,
         d.ETRAE,
         d.INCPAR, d.SUBPAR,

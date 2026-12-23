@@ -727,7 +727,7 @@ function _euler_solve(shocks, swaps, steps, d0::GTAPData, s::GTAPSets, C0)
             m = match(r"^(\w+)\[([0-9,]+)\]$", key)
             m === nothing && continue
             fn = Symbol(m[1]); idxs = parse.(Int, split(m[2], ','))
-            haskey(exog_dict, fn) && (exog_dict[fn][idxs...] = val / steps)
+            haskey(exog_dict, fn) && (exog_dict[fn][idxs...] = _step_pct(val, steps, step - 1))
         end
         exog = NamedTuple(k => (k in scalars ? exog_dict[k][1] : exog_dict[k])
                           for k in keys(make_exog_zero(s)))
@@ -755,24 +755,22 @@ end
 # Single Gragg pass with `np` sub-steps. Returns the x_level vector (not % change).
 function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
                      quiet::Bool = false)
-    # Modified midpoint (Gragg) method.
-    # k1 (Euler slope at d_cur) is used for the benchmark update to keep value
-    # flows consistent with d_cur's price structure.
-    # k2 (midpoint slope) is used for accumulation (2nd-order accuracy).
+    # Midpoint method: k1 (slope at d_cur) locates the midpoint; k2 (midpoint
+    # slope) is used both for accumulation and for the data update.
     n       = n_endog(s)
     x_level = ones(n)
     d_cur   = d0
     C_cur   = C0
     scalars = (:pfactwld, :walraslack)
 
-    function _make_exog_sub()
+    function _make_exog_sub(done)
         ed = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                   for (k, v) in pairs(make_exog_zero(s)))
         for (key, val) in shocks
             m = match(r"^(\w+)\[([0-9,]+)\]$", key)
             m === nothing && continue
             fn = Symbol(m[1]); idxs = parse.(Int, split(m[2], ','))
-            haskey(ed, fn) && (ed[fn][idxs...] = val / np)
+            haskey(ed, fn) && (ed[fn][idxs...] = _step_pct(val, np, done))
         end
         NamedTuple(k => (k in scalars ? ed[k][1] : ed[k]) for k in keys(make_exog_zero(s)))
     end
@@ -780,7 +778,8 @@ function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
     lu_fact = nothing
     for step in 1:np
         quiet || print("\r  step $step/$np…")
-        exog_sub = _make_exog_sub()
+        exog_sub = _make_exog_sub(step - 1)      # relative to step start
+        exog_mid = _make_exog_sub(step - 0.5)    # relative to midpoint
 
         A_cur = build_A_analytical(d_cur, s, C_cur)
         b1    = -F_core(zeros(n), exog_sub, d_cur, s, C_cur)
@@ -797,13 +796,13 @@ function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
         C_mid = compute_derived(d_mid, s)
 
         A_mid = build_A_analytical(d_mid, s, C_mid)
-        b2    = -F_core(zeros(n), exog_sub, d_mid, s, C_mid)
+        b2    = -F_core(zeros(n), exog_mid, d_mid, s, C_mid)
         A2, b2e, _, _ = apply_swaps(A_mid, b2, swaps, d_mid, s, C_mid;
                                      fix_scale=1.0/np, verbose=false)
         k2 = _refine_solve(lu_fact, A2, b2e)
 
         x_level .*= (1 .+ k2 ./ 100)
-        d_cur = update_data_euler(d_cur, k1, s)
+        d_cur = update_data_euler(d_cur, k2, s)
         C_cur = compute_derived(d_cur, s)
     end
 
