@@ -145,6 +145,8 @@ function _endo_specs(s::GTAPSets)
         (:y,        (nR,)),    (:p,    (nR,)),     (:u,    (nR,)),
         # ── Module 8 – Equilibrium ────────────────────────────────────────
         (:walras_sup,(1,)),    (:walras_dem,(1,)),
+        # Numeraire: pfactwld is exogenous, so walraslack is endogenous
+        (:pfactor,  (nR,)),    (:walraslack,(1,)),
         # ── Aggregate trade indices (swappable) ───────────────────────────
         (:qxw,   (nT, nR)),   # FOB-weighted aggregate export volume
         (:pxw,   (nT, nR)),   # FOB-weighted aggregate export price
@@ -331,7 +333,7 @@ function unpack_endo(x_endo::AbstractVector{T}, exog, s::GTAPSets) where T
         # ── Appendix A/B/C variables: zero stubs so gtap_residuals doesn't crash ──
         # Their equations are excluded from CORE_EQ_NAMES; values here don't affect solve.
         pfactreal   = zeros(T, nE, nR),
-        pfactor     = zeros(T, nR),
+        pfactor     = blk(:pfactor,    (nR,)),
         psw         = zeros(T, nR),
         pdw         = zeros(T, nR),
         tot         = zeros(T, nR),
@@ -393,7 +395,7 @@ function unpack_endo(x_endo::AbstractVector{T}, exog, s::GTAPSets) where T
         cgdslack    = exog.cgdslack,
         endwslack   = exog.endwslack,
         profitslack = exog.profitslack,
-        walraslack  = exog.walraslack,
+        walraslack  = sc(:walraslack),
         incomeslack = exog.incomeslack,
     )
 end
@@ -436,6 +438,7 @@ const CORE_EQ_NAMES = [
     :MKTCLDOM, :MKTCLTRD_MARG, :MKTCLTRD_NMRG,
     :MKTCLIMP, :MKTCLENDWM, :MKTCLENDWS,
     :WALRAS_S, :WALRAS_D, :WALRAS,
+    :PRIMFACTPR, :PRIMFACTPRWLD,
     :E_QXW, :E_PXW,
 ]
 
@@ -531,6 +534,8 @@ function n_core_equations(s::GTAPSets)
         # Module 8
         nT*nR + nM*nR + nNMRG*nR + nT*nR + nEM*nR + nES*nP*nR +
         1 + 1 + 1 +
+        # PRIMFACTPR, PRIMFACTPRWLD
+        nR + 1 +
         # E_QXW, E_PXW
         nT*nR + nT*nR
     )

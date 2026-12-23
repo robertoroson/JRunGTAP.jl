@@ -37,13 +37,13 @@ const _JAC_SOURCE_ZIP_V7 = Ref{Union{Nothing, String}}(nothing)
     set_jac_cache_path_v7(zip_path)
 
 Derive and store the cache file path from the data zip path.
-The cache is saved as `<stem>_jacobian_v7.jac` next to the zip file.
+The cache is saved as `<stem>_jacobian_v7_m2.jac (bump m<N> when equations change)` next to the zip file.
 Called automatically by `load_data_v7`.
 """
 function set_jac_cache_path_v7(zip_path::String)
     abs_zip = abspath(zip_path)
     stem = splitext(abs_zip)[1]
-    _JAC_CACHE_PATH_V7[] = stem * "_jacobian_v7.jac"
+    _JAC_CACHE_PATH_V7[] = stem * "_jacobian_v7_m2.jac"
     _JAC_SOURCE_ZIP_V7[] = abs_zip
 end
 

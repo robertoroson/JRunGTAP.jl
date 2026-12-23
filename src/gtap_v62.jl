@@ -875,6 +875,14 @@ function gtap_residuals(v, d::GTAPData, s::GTAPSets, C; skip_appendix::Bool=fals
     R[:E_PXW] = [v.pxw[t,r] - sum(d.VXWD[t,r,s]/VXWD_rsum[t,r] * v.pfob[t,r,s] for s in 1:nR)
                  for t in 1:nT, r in 1:nR]
 
+    # Numeraire: price index of primary factors (needed by the core system)
+    # PRIMFACTPR
+    R[:PRIMFACTPR] = [C.VENDWREG[r]*v.pfactor[r] -
+                      sum(C.VOM[iN(e),r]*v.pm[iN(e),r] for e in s.ENDW_COMM) for r in 1:nR]
+
+    # PRIMFACTPRWLD
+    R[:PRIMFACTPRWLD] = C.VENDWWLD*v.pfactwld - sum(C.VENDWREG[r]*v.pfactor[r] for r in 1:nR)
+
     skip_appendix && return R
 
     # ════════════════════════════════════════════════════════════════════
@@ -884,13 +892,6 @@ function gtap_residuals(v, d::GTAPData, s::GTAPSets, C; skip_appendix::Bool=fals
     # REALRETURN
     R[:REALRETURN] = [v.pfactreal[ei,r] - v.pm[iN(s.ENDW_COMM[ei]),r] + v.ppriv[r]
                       for ei in 1:nE, r in 1:nR]
-
-    # PRIMFACTPR
-    R[:PRIMFACTPR] = [C.VENDWREG[r]*v.pfactor[r] -
-                      sum(C.VOM[iN(e),r]*v.pm[iN(e),r] for e in s.ENDW_COMM) for r in 1:nR]
-
-    # PRIMFACTPRWLD
-    R[:PRIMFACTPRWLD] = C.VENDWWLD*v.pfactwld - sum(C.VENDWREG[r]*v.pfactor[r] for r in 1:nR)
 
     # REGSUPRICE  (HT 64)
     R[:REGSUPRICE] = [C.VXWREGION[r]*v.psw[r] -

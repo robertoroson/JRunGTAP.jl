@@ -11,7 +11,7 @@ convention used for shocks.
 
 Examples
     Swap("rental[1]",     "qo_endw[1,1]")   # long-run: fix capital return, free supply
-    Swap("walras_dem[1]", "walraslack[1]")   # switch Walras numeraire
+    Swap("qgdp[1]", "afeall[4,1,1]")        # target GDP, free a productivity shifter
 """
 struct Swap
     endo_out :: String    # currently endogenous → moves to exogenous
@@ -496,7 +496,7 @@ end
 function _jacobian_cache_path(zippath::String)
     st = stat(zippath)
     tag = string(st.size, "_", round(Int, st.mtime))
-    joinpath(dirname(abspath(zippath)), "jacobian_v62_$(tag).jls")
+    joinpath(dirname(abspath(zippath)), "jacobian_v62_m2_$(tag).jls")   # bump m<N> when equations change
 end
 
 function _get_jacobian(d, s, C; rebuild = false, zippath::String = "")
@@ -694,9 +694,11 @@ function _johansen_solve(A, b)
 end
 
 # Iterative refinement using a stale LU factorization as preconditioner.
-# Iterates until A*x ≈ b to working precision (triangular solves + sparse matvec);
-# if the stale factorization converges too slowly, A is factorized afresh.
-function _refine_solve(lu_fact, A::SparseMatrixCSC, b::AbstractVector; maxit::Int=8, rtol=1e-10)
+# Iterates until A*x ≈ b to working precision (triangular solves + sparse matvec).
+# A correction costs far less than a factorization, so many are allowed; if the
+# stale factorization still has not converged, `lu_fact` is refreshed IN PLACE so
+# that later sub-steps start from the newer matrix.
+function _refine_solve(lu_fact, A::SparseMatrixCSC, b::AbstractVector; maxit::Int=30, rtol=1e-10)
     x = lu_fact \ b
     tol = rtol * maximum(abs, b; init=0.0)
     for _ in 1:maxit
@@ -704,7 +706,8 @@ function _refine_solve(lu_fact, A::SparseMatrixCSC, b::AbstractVector; maxit::In
         maximum(abs, r; init=0.0) <= tol && return x
         x += lu_fact \ r
     end
-    lu(A) \ b
+    lu!(lu_fact, A; reuse_symbolic=false)
+    lu_fact \ b
 end
 
 function _euler_solve(shocks, swaps, steps, d0::GTAPData, s::GTAPSets, C0)

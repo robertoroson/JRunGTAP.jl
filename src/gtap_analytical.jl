@@ -70,6 +70,7 @@ function core_eq_sizes(s::GTAPSets)
         :MKTCLENDWM    => nEM*nR,   :MKTCLENDWS  => nES*nP*nR,
         :WALRAS_S      => 1,        :WALRAS_D    => 1,
         :WALRAS        => 1,
+        :PRIMFACTPR    => nR,       :PRIMFACTPRWLD => 1,
         :E_QXW         => nT*nR,    :E_PXW       => nT*nR,
     )
 end
@@ -1193,6 +1194,24 @@ function build_A_analytical(d::GTAPData, s::GTAPSets, C)
     let row = eoffs[:WALRAS]
         ae!(row, voffs[:walras_sup],  1.0)
         ae!(row, voffs[:walras_dem], -1.0)
+        ae!(row, voffs[:walraslack], -1.0)
+    end
+
+    # PRIMFACTPR[r]: VENDWREG*pfactor - Σ_e VOM[e,r]*pm[e,r] = 0
+    for r in 1:nR
+        row = eoffs[:PRIMFACTPR] + r - 1
+        ae!(row, c1(:pfactor, r), C.VENDWREG[r])
+        for e in s.ENDW_COMM
+            i = iN(e)
+            ae!(row, col_pm(i, r), -C.VOM[i,r])
+        end
+    end
+
+    # PRIMFACTPRWLD: -Σ_r VENDWREG*pfactor = -VENDWWLD*pfactwld (exog numeraire)
+    let row = eoffs[:PRIMFACTPRWLD]
+        for r in 1:nR
+            ae!(row, c1(:pfactor, r), -C.VENDWREG[r])
+        end
     end
 
     # E_QXW (nT,nR): qxw[t,r] - Σ_s VXWDSHR[t,r,s]*qxs[t,r,s] = 0
