@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2 — 2026-12-26
+
+### Fixed
+- **HAR reader returned wrong values, without any error, for some large arrays**
+  stored in several pages. Check results obtained with large aggregations.
+- HAR reader silently dropped some integer and sparse headers (such as `RDLT`
+  and `EFLG`), and truncated long string arrays and non-ASCII labels.
+
 ## 0.2.1 — 2026-12-23
 
 - Licensed under the MIT License. No code changes.

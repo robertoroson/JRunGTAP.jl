@@ -468,9 +468,9 @@ derived62 = gtap_derived_v62(sol)   # Dict{Symbol, Array}  (v6.2)
 
 ## Data loading notes
 
-### HAR reader: 14-element arrays
+### HAR reader
 
-`har_reader.py` reads GEMPACK binary HAR files via PyCall. A subtle bug was fixed: GEMPACK data records whose payload is exactly 56 bytes (14 × float32) produce a total record length of 64 bytes, which coincides with the length of GEMPACK inter-page header records. The old reader skipped all 64-byte records unconditionally. The fix parses the page-structure record to determine `elements_per_page` and skips 64-byte records **only at genuine page boundaries**. Arrays affected in standard GTAP datasets with 14 regions: `VKB`, `VDEP`, `SAVE`, `RFLX`, `RDLT`.
+`har_reader.py` reads GEMPACK binary HAR files (string, real, sparse and integer headers). Large arrays are stored in several pages, each carrying the index ranges it covers; the reader places every page according to those ranges.
 
 ### RORFLEX / RORDELTA
 

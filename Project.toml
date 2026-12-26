@@ -1,6 +1,6 @@
 name = "JRunGTAP"
 uuid = "9f0a99b9-6531-4a49-bc61-c9ae1bb9c286"
-version = "0.2.1"
+version = "0.2.2"
 authors = ["Roberto Roson <1984smart@gmail.com>"]
 
 [deps]

@@ -1,234 +1,121 @@
 """
 har_reader.py  –  GEMPACK HAR binary reader (Python 3, little-endian)
-Reads all numeric and string arrays from GTAP-format HAR files.
 
 Usage:
     from har_reader import read_har
-    d = read_har("gsdfdat.har")   # returns dict: name -> numpy array
-    p = read_har("gsdfpar.har")
+    arrays, sets = read_har("basedata.har")   # arrays: name -> numpy array
 
 Arrays are shaped in COLUMN-MAJOR (Fortran) order, matching GEMPACK storage.
-Supported types: RE (float32), 2R (float64), 2I (int32), 1C (string/12-char).
+Supported types: 1C (strings), RE (real, full or sparse), 2I (int32 matrix),
+2R (float32 matrix). Other types are skipped.
+
+Every record starts with 4 padding bytes. A header is a 4-byte record, followed
+by a descriptor (type, storage, long name, dimensions) and by the data records.
 """
 import struct
 import numpy as np
 
 
 def read_har(fname):
-    """Parse a GEMPACK HAR file and return {header_name: numpy_array}.
-
-    Also populates the module-level `sets` dict with any named-set element
-    labels encountered while reading, keyed by the 8-char set name."""
-
-    def rrec(f):
-        """Read one little-endian Fortran unformatted record."""
-        hdr = f.read(4)
-        if len(hdr) < 4:
-            return None, 0
-        n = struct.unpack('<i', hdr)[0]
-        if n <= 0 or n > 200_000_000:
-            return None, n
-        data = f.read(n)
-        f.read(4)          # trailing length word
-        return data, n
-
+    """Parse a GEMPACK HAR file and return ({header_name: numpy_array}, {})."""
     arrays = {}
-    sets   = {}   # set_name -> [element, ...]
 
     with open(fname, 'rb') as f:
+        def rrec():
+            """Read one Fortran unformatted record (None at end of file)."""
+            head = f.read(4)
+            if len(head) < 4:
+                return None
+            n = struct.unpack('<i', head)[0]
+            data = f.read(n)
+            f.read(4)                      # trailing length word
+            return data
+
+        def ints(rec, offset, count):
+            return struct.unpack_from('<%di' % count, rec, offset)
+
         while True:
-
-            # ── Record 1: 4-byte header name ────────────────────────────
-            rec1, n1 = rrec(f)
-            if rec1 is None:
+            rec = rrec()
+            if rec is None:
                 break
-            if n1 != 4:
-                continue          # skip XXCR / LICN / DVER etc.
+            if len(rec) != 4:
+                continue                   # body of an unsupported header
             try:
-                name = rec1.decode('ascii').strip()
-                if not all(c.isalnum() or c == '_' for c in name):
-                    continue
-            except Exception:
+                name = rec.decode('ascii').strip()
+            except UnicodeDecodeError:
                 continue
-
-            # ── Record 2: descriptor ─────────────────────────────────────
-            # Layout: [4-byte space pad][type 2B (RE/2R/2I/1C)][long name ...]
-            rec2, n2 = rrec(f)
-            if rec2 is None or n2 < 6:
+            desc = rrec()
+            if desc is None:
                 break
-            try:
-                rtype = rec2[4:6].decode('ascii').strip()
-                # Full 4-char type for detecting GEMPACK "RESP" binary arrays:
-                # these embed data differently (no standard data records).
-                rtype4 = rec2[4:8].decode('ascii').strip() if n2 >= 8 else rtype
-            except Exception:
+            if not name or len(desc) < 84:
                 continue
-            if rtype not in ('RE', '2R', '2I', '1C'):
-                continue
-            is_sparse = (rtype4 == 'RESP')
+            rtype   = desc[4:6].decode('ascii', errors='replace')
+            storage = desc[6:10].decode('ascii', errors='replace')
+            ndims   = ints(desc, 80, 1)[0]
+            dims    = ints(desc, 84, ndims)
 
-            # ── Record 3: array element info ────────────────────────────
-            # Layout: [4 pad][n_named_sets int][?][ndim int][name 12B][1][setname 8B]...
-            # n_named_sets = number of distinct named sets (may be < ndim for bilateral arrays)
-            # ndim          = actual array dimensions
-            rec3, n3 = rrec(f)
-            if rec3 is None or n3 < 16:
-                break
-
-            # ── 1C arrays: all data is in rec3 itself ─────────────────────
-            # Layout: [4 pad][1][n_el][n_el][el0 w bytes][el1 w bytes]...
-            # where w = (n3 - 16) / n_el
             if rtype == '1C':
-                try:
-                    n_el = struct.unpack_from('<i', rec3, 8)[0]
-                    if 0 < n_el <= 200_000 and n3 > 16:
-                        width = (n3 - 16) // n_el
-                        if width > 0:
-                            arr = np.array([
-                                rec3[16 + i*width : 16 + (i+1)*width]
-                                .decode('ascii', errors='replace').strip()
-                                for i in range(n_el)
-                            ])
-                            arrays[name] = arr
-                except Exception:
-                    pass
-                continue   # no further records for 1C headers
-
-            # ── Numeric arrays: parse n_named / ndim from rec3 ───────────
-            n_named = struct.unpack_from('<i', rec3, 4)[0]
-            ndim    = struct.unpack_from('<i', rec3, 12)[0]
-            if not (0 <= n_named <= 6) or not (0 <= ndim <= 6):
-                continue
-
-            # ── Records 4 … 3+n_named: one per named set (element names) ─
-            # Also collect named-set sizes as a shape fallback for files where
-            # the shape_rec uses a different format (e.g. GEMPACK default.prm).
-            named_set_sizes = []
-            for _ in range(n_named):
-                r, rlen = rrec(f)
-                if r is None:
-                    break
-                if r is not None and rlen >= 12:
-                    try:
-                        sz = struct.unpack_from('<i', r, 8)[0]
-                        if 0 < sz <= 200_000:
-                            named_set_sizes.append(sz)
-                    except Exception:
-                        pass
-
-            # ── Sparse (RESP) arrays: info record, then 1-based linear indices
-            # and float32 values, possibly spread over several pages.
-            if is_sparse:
-                info, _ = rrec(f)
-                if info is None:
-                    break
-                nnz = struct.unpack_from('<i', info, 4)[0]
-                got_i, got_v, n_got = [], [], 0
-                while True:
-                    drec, dlen = rrec(f)
-                    if drec is None:
+                n_el, width = dims
+                values = []
+                while True:                # an empty set still has one record
+                    r = rrec()
+                    n_here = ints(r, 12, 1)[0]
+                    values += [r[16 + i*width : 16 + (i+1)*width]
+                               .decode('latin2').strip() for i in range(n_here)]
+                    if len(values) >= n_el:
                         break
-                    cnt = struct.unpack_from('<i', drec, 12)[0]
-                    if cnt > 0:
-                        got_i.append(np.frombuffer(drec, dtype='<i4', count=cnt, offset=16))
-                        got_v.append(np.frombuffer(drec, dtype='<f4', count=cnt,
-                                                   offset=16 + 4 * cnt).astype(np.float64))
-                        n_got += cnt
-                    if n_got >= nnz:
-                        break
-                if len(named_set_sizes) != ndim or ndim == 0:
-                    continue
-                shape = tuple(named_set_sizes)
-                flat = np.zeros(int(np.prod(shape)))
-                if n_got:
-                    flat[np.concatenate(got_i) - 1] = np.concatenate(got_v)
-                arrays[name] = flat.reshape(shape, order='F')
-                continue
+                arrays[name] = np.array(values, dtype=str)
 
-            # ── Shape record ──────────────────────────────────────────────
-            shape_rec, _ = rrec(f)
-            if shape_rec is None:
-                break
-            if ndim == 0:
-                shape = (1,)
-            else:
-                try:
-                    shape = tuple(
-                        struct.unpack_from('<i', shape_rec, 12 + i * 4)[0]
-                        for i in range(ndim)
-                    )
-                    if any(s <= 0 or s > 200_000 for s in shape):
-                        # Fall back to named-set sizes (for GEMPACK default.prm format)
-                        if len(named_set_sizes) == ndim:
-                            shape = tuple(named_set_sizes)
-                        else:
-                            continue
-                except Exception:
-                    if len(named_set_sizes) == ndim:
-                        shape = tuple(named_set_sizes)
-                    else:
-                        continue
+            elif rtype in ('2I', '2R'):    # [pad][nrec][rows][cols][r0 r1 c0 c1]
+                nrow, ncol = dims
+                out = np.zeros((nrow, ncol), dtype='<i4' if rtype == '2I' else '<f8')
+                got = 0
+                while got < out.size:
+                    r = rrec()
+                    r0, r1, c0, c1 = ints(r, 16, 4)
+                    shape = (r1 - r0 + 1, c1 - c0 + 1)
+                    vals = np.frombuffer(r, dtype='<i4' if rtype == '2I' else '<f4',
+                                         offset=32, count=shape[0] * shape[1])
+                    out[r0-1:r1, c0-1:c1] = vals.reshape(shape, order='F')
+                    got += vals.size
+                arrays[name] = out
 
-            total = 1
-            for s in shape:
-                total *= s
+            elif rtype == 'RE':
+                info = rrec()              # set names of the dimensions
+                n_named, _, ndim = ints(info, 4, 3)
+                set_names = [info[32 + 12*i : 44 + 12*i] for i in range(ndim)]
+                for _ in range(len(set(set_names)) if n_named else 0):
+                    rrec()                 # element names, one record per set
 
-            # ── Page-structure record ─────────────────────────────────────
-            # Parse elements_per_page from page structure record.
-            # Layout: [4 pad][4 n_records][4 stride][4 page_dim0][4 stride][4 page_dim1]...
-            # elements_per_page = product of page_dim_i at indices 3,5,7,... (one per dim)
-            page_rec, page_rec_len = rrec(f)
-            if page_rec is None:
-                break
-            try:
-                elements_per_page = 1
-                for k in range(ndim):
-                    idx = (3 + 2 * k) * 4
-                    if idx + 4 <= len(page_rec):
-                        elements_per_page *= max(1, struct.unpack_from('<i', page_rec, idx)[0])
-                elements_per_page = max(1, elements_per_page)
-            except Exception:
-                elements_per_page = total  # fallback: assume single page
+                if storage == 'FULL':
+                    sizes = rrec()         # [pad][nrec][7][size of each of 7 dims]
+                    all_dims = ints(sizes, 12, ints(sizes, 8, 1)[0])
+                    out = np.zeros(all_dims)
+                    got = 0
+                    while got < out.size:  # pairs: index ranges, then values
+                        where = rrec()
+                        rng = ints(where, 8, 2 * len(all_dims))
+                        box = tuple(slice(rng[2*k] - 1, rng[2*k+1])
+                                    for k in range(len(all_dims)))
+                        vals = np.frombuffer(rrec(), dtype='<f4', offset=8)
+                        out[box] = vals.reshape(out[box].shape, order='F')
+                        got += vals.size
+                    arrays[name] = out.reshape(all_dims[:ndim] or (1,), order='F')
 
-            # ── Data records (paginated for large arrays) ─────────────────
-            # Between data chunks, GEMPACK inserts 64-byte page-header records.
-            # These appear after exactly elements_per_page elements are collected.
-            # Data record layout: [4-byte pad][4-byte int][payload]
-            chunks = []
-            collected = 0
-            while collected < total:
-                drec, dlen = rrec(f)
-                if drec is None:
-                    break
-                # Skip 64-byte records only at actual page boundaries (not data records)
-                if dlen == 64 and collected > 0 and collected % elements_per_page == 0:
-                    continue
-                payload = drec[8:]   # skip 4-byte pad + 4-byte header int
-                if rtype == 'RE':
-                    n_el = len(payload) // 4
-                    vals = np.frombuffer(payload[: n_el * 4],
-                                         dtype='<f4').astype(np.float64)
-                elif rtype == '2R':
-                    n_el = len(payload) // 8
-                    vals = np.frombuffer(payload[: n_el * 8], dtype='<f8')
-                elif rtype == '2I':
-                    n_el = len(payload) // 4
-                    vals = np.frombuffer(payload[: n_el * 4], dtype='<i4')
-                else:
-                    break
-                if len(vals) == 0:
-                    break
-                chunks.append(vals)
-                collected += len(vals)
+                elif storage == 'SPSE':    # 1-based positions, then values
+                    nnz = ints(rrec(), 4, 1)[0]
+                    shape = dims[:ndim]
+                    flat = np.zeros(int(np.prod(shape)))
+                    got = 0
+                    while True:
+                        r = rrec()
+                        cnt = ints(r, 12, 1)[0]
+                        where = np.frombuffer(r, dtype='<i4', count=cnt, offset=16)
+                        flat[where - 1] = np.frombuffer(r, dtype='<f4', count=cnt,
+                                                        offset=16 + 4*cnt)
+                        got += cnt
+                        if got >= nnz:
+                            break
+                    arrays[name] = flat.reshape(shape or (1,), order='F')
 
-            if not chunks:
-                continue
-            try:
-                flat = np.concatenate(chunks)[:total]
-                # GEMPACK stores in column-major (Fortran) order
-                arr  = flat.reshape(shape, order='F')
-                arrays[name] = arr
-            except Exception:
-                continue
-
-    return arrays, sets
+    return arrays, {}
