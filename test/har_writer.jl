@@ -42,7 +42,7 @@ function write_real(io, header, longname, coef, dims, data; pages = 1, sparse = 
         return
     end
     _rec(io, "    ", _i32(3, 7), all7)
-    full  = reshape(data, all7...)
+    full  = reshape(data, Int.(all7)...)
     parts = collect(Iterators.partition(1:all7[n == 0 ? 1 : n], cld(all7[n == 0 ? 1 : n], pages)))
     for (p, part) in enumerate(parts)     # split along the last dimension
         range = [k == n ? part : 1:all7[k] for k in 1:7]

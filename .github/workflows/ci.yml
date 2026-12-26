@@ -19,9 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ["1.9", "lts", "1"]
+        version: ["lts", "1"]
         os: [ubuntu-latest]
         include:
+          # Julia 1.9 cannot start on Ubuntu 26.04 (julia-actions/setup-julia#426)
+          - version: "1.9"
+            os: ubuntu-24.04
           - version: "1"
             os: windows-latest
     steps:

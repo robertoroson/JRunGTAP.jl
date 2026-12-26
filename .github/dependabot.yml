@@ -5,6 +5,14 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # standard libraries follow the Julia version; their bounds are set by hand
+    ignore:
+      - dependency-name: "LinearAlgebra"
+      - dependency-name: "Printf"
+      - dependency-name: "Serialization"
+      - dependency-name: "SparseArrays"
+      - dependency-name: "Statistics"
+      - dependency-name: "Test"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
