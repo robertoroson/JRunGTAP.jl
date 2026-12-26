@@ -656,12 +656,11 @@ function gtap_residuals(v, d::GTAPData, s::GTAPSets, C; skip_appendix::Bool=fals
     # ROREXPECTED  (HT 58)
     R[:ROREXPECTED] = [v.rore[r] - v.rorc[r] + d.RORFLEX[r]*(v.ke[r]-v.kb[r]) for r in 1:nR]
 
-    # BALDWIN – capital accumulation
-    R[:BALDWIN] = [v.EXPAND[iE(h),r] - v.qcgds[r] + v.qo[iN(h),r]
-                   for h in s.ENDWC_COMM, (ei,_) in enumerate(s.ENDWC_COMM), r in 1:nR
-                   if h == s.ENDWC_COMM[ei]]
-    # simpler scalar version (ENDWC has one element):
-    R[:BALDWIN] = [v.EXPAND[1,r] - v.qcgds[r] + v.qo[iN(s.ENDWC_COMM[1]),r] for r in 1:nR]
+    # BALDWIN – capital accumulation (ENDWC has one element; EXPAND is indexed
+    # by the position of capital among all endowments)
+    R[:BALDWIN] = let cap = s.ENDWC_COMM[1]
+        [v.EXPAND[iE(cap),r] - v.qcgds[r] + v.qo[iN(cap),r] for r in 1:nR]
+    end
 
     # RORGLOBAL  (HT 59)
     R[:RORGLOBAL] = [d.RORDELTA*v.rore[r] +

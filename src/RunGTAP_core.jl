@@ -284,7 +284,7 @@ function run_gtap_v7(exp::GTAPExperiment, zippath::String;
     exog_dict = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                      for (k, v) in pairs(make_exog_zero_v7(s)))
     for (key, val) in exp.shocks
-        m = match(r"^(\w+)\[([0-9,]+)\]$", key)
+        m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key))
         m === nothing && (@warn "Cannot parse shock '$key'"; continue)
         fn = get(_V7_TECH_ALIASES, Symbol(m[1]), Symbol(m[1]))
         idxs = parse.(Int, split(m[2], ','))
@@ -319,6 +319,21 @@ end
 # `done` steps. (Applying v/np every step would compound to the wrong total.)
 _step_pct(v, np, done) = (v / np) / (1 + done * v / (100 * np))
 
+# Midpoint step: k2 is a % change relative to the midpoint level, k1/2 above the
+# start of the step, so it is rescaled to the start level. Ordinary-change
+# variables (flagged in `is_change`) need no rescaling.
+_midpoint_step(k1, k2, is_change) =
+    [c ? b : b * (1 + a / 200) for (a, b, c) in zip(k1, k2, is_change)]
+
+function _change_flags(specs, offsets, n)
+    flags = falses(n)
+    for (name, shape) in specs
+        startswith(String(name), "del_") || continue
+        flags[offsets[name] .+ (0:prod(shape)-1)] .= true
+    end
+    flags
+end
+
 function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0)
     n       = n_endog_v7(s)
     x_level = ones(n)
@@ -331,7 +346,7 @@ function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0
         ed = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                   for (k, v) in pairs(make_exog_zero_v7(s)))
         for (key, val) in shocks
-            m = match(r"^(\w+)\[([0-9,]+)\]$", key); m === nothing && continue
+            m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key)); m === nothing && continue
             fn = get(_V7_TECH_ALIASES, Symbol(m[1]), Symbol(m[1]))
             idxs = parse.(Int, split(m[2], ','))
             haskey(ed, fn) && (ed[fn][idxs...] = _step_pct(val, steps, step - 1))
@@ -370,7 +385,7 @@ function _gragg_pass_v7(shocks, swaps, np::Int, d0::GTAPDataV7, s::GTAPSetsV7, C
         ed = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                   for (k, v) in pairs(make_exog_zero_v7(s)))
         for (key, val) in shocks
-            m = match(r"^(\w+)\[([0-9,]+)\]$", key); m === nothing && continue
+            m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key)); m === nothing && continue
             fn = get(_V7_TECH_ALIASES, Symbol(m[1]), Symbol(m[1]))
             idxs = parse.(Int, split(m[2], ','))
             haskey(ed, fn) && (ed[fn][idxs...] = _step_pct(val, np, done))
@@ -405,7 +420,8 @@ function _gragg_pass_v7(shocks, swaps, np::Int, d0::GTAPDataV7, s::GTAPSetsV7, C
         if size(A_mid,1) > n; A_mid = A_mid[1:n,:]; b2 = b2[1:n]; end
         A2, b2e, _, _ = apply_swaps_v7(A_mid, b2, swaps, d_mid, s, C_mid;
                                         fix_scale=1.0/np, verbose=false)
-        k2 = _refine_solve(lu_fact, A2, b2e)
+        k2 = _midpoint_step(k1, _refine_solve(lu_fact, A2, b2e),
+                            _change_flags(_endo_specs_v7(s), endo_offsets_v7(s), n))
 
         x_level .*= (1 .+ k2 ./ 100)
         dx_full  = unpack_endo_v7(k2, exog_sub, s)
@@ -507,7 +523,11 @@ end
 # ── Closure swap mechanics ────────────────────────────────────────────────────
 
 # Parse "varname[i,j,...]" → (:varname, [i,j,...])
+# "pfactwld" → "pfactwld[1]", so that scalars can be shocked like other variables
+_indexed(key::String) = key in SCALAR_VARS ? key * "[1]" : key
+
 function _parse_varspec(spec::String)
+    spec in SCALAR_VARS && return Symbol(spec), [1]
     m = match(r"^(\w+)\[([0-9,]+)\]$", spec)
     m === nothing && error("Cannot parse variable spec '$spec' — expected 'name[i,j,...]'")
     Symbol(m[1]), parse.(Int, split(m[2], ','))
@@ -640,7 +660,7 @@ function run_gtap(exp::GTAPExperiment; rebuild_jacobian = false)
     exog_dict = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                      for (k, v) in pairs(make_exog_zero(s)))
     for (key, val) in exp.shocks
-        m = match(r"^(\w+)\[([0-9,]+)\]$", key)
+        m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key))
         m === nothing && (@warn "Cannot parse shock '$key'"; continue)
         fn = Symbol(m[1]); idxs = parse.(Int, split(m[2], ','))
         haskey(exog_dict, fn) ? exog_dict[fn][idxs...] = val :
@@ -705,7 +725,7 @@ function _euler_solve(shocks, swaps, steps, d0::GTAPData, s::GTAPSets, C0)
         exog_dict = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                          for (k, v) in pairs(make_exog_zero(s)))
         for (key, val) in shocks
-            m = match(r"^(\w+)\[([0-9,]+)\]$", key)
+            m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key))
             m === nothing && continue
             fn = Symbol(m[1]); idxs = parse.(Int, split(m[2], ','))
             haskey(exog_dict, fn) && (exog_dict[fn][idxs...] = _step_pct(val, steps, step - 1))
@@ -748,7 +768,7 @@ function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
         ed = Dict(k => copy(float.(v isa Number ? [float(v)] : float.(v)))
                   for (k, v) in pairs(make_exog_zero(s)))
         for (key, val) in shocks
-            m = match(r"^(\w+)\[([0-9,]+)\]$", key)
+            m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key))
             m === nothing && continue
             fn = Symbol(m[1]); idxs = parse.(Int, split(m[2], ','))
             haskey(ed, fn) && (ed[fn][idxs...] = _step_pct(val, np, done))
@@ -780,7 +800,8 @@ function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
         b2    = -F_core(zeros(n), exog_mid, d_mid, s, C_mid)
         A2, b2e, _, _ = apply_swaps(A_mid, b2, swaps, d_mid, s, C_mid;
                                      fix_scale=1.0/np, verbose=false)
-        k2 = _refine_solve(lu_fact, A2, b2e)
+        k2 = _midpoint_step(k1, _refine_solve(lu_fact, A2, b2e),
+                            _change_flags(_endo_specs(s), endo_offsets(s)[2], n))
 
         x_level .*= (1 .+ k2 ./ 100)
         d_cur = update_data_euler(d_cur, k2, s)
@@ -1112,20 +1133,16 @@ function gtap_derived_v62(sol::GTAPSolution)
         haskey(out, :pgdp) && (out[:qgdp] = vgdp .- out[:pgdp])
     end
 
-    if pfe_v !== nothing && p !== nothing
-        pfactreal = zeros(nE, nP, nR)
-        for e in 1:nE, pr in 1:nP, r in 1:nR
-            pfactreal[e,pr,r] = pfe_v[e,pr,r] - p[r]
-        end
-        out[:pfactreal] = pfactreal
+    pm_v, ppriv_v = _get(:pm), _get(:ppriv)
+    if pm_v !== nothing && ppriv_v !== nothing    # endowments come first in pm
+        out[:pfactreal] = [_relprice(sol, pm_v[e,r], ppriv_v[r]) for e in 1:nE, r in 1:nR]
     end
 
     qva_v !== nothing && (out[:compvalad] = copy(qva_v))
 
     if u_v !== nothing
-        out[:EV]       = C.INCOME .* u_v ./ 100.0
-        out[:ueprivev] = copy(C.UELASPRIV)
-        y !== nothing && (out[:yev] = copy(y))
+        w = _welfare_v62(sol, u_v)
+        out[:EV], out[:ueprivev], out[:yev] = w.EV, w.ueprivev, w.yev
     end
 
     out
@@ -1438,22 +1455,17 @@ function gtap_derived_v7(sol::GTAPSolutionV7)
     end
 
     # ── Factor price ratios ───────────────────────────────────────────────────
-    # pfactreal(e,a,r): return to factor e in act. a relative to CPI
-    if peb !== nothing && p !== nothing
-        pfactreal = zeros(nE, nA, nR)
-        for e in 1:nE, a in 1:nA, r in 1:nR
-            pfactreal[e,a,r] = peb[e,a,r] - p[r]
-        end
-        out[:pfactreal] = pfactreal
+    # pfactreal(e,a,r): price received by factor e in act. a, relative to the CPI
+    pes, ppriv = _get(:pes), _get(:ppriv)
+    if pes !== nothing && ppriv !== nothing
+        out[:pfactreal] = [_relprice(sol, pes[e,a,r], ppriv[r]) for e in 1:nE, a in 1:nA, r in 1:nR]
     end
 
-    # pebfactreal(e,r): mobile/sluggish endowment return relative to CPI
-    if pe !== nothing && p !== nothing
-        pebfactreal = zeros(nEMS, nR)
-        for e in 1:nEMS, r in 1:nR
-            pebfactreal[e,r] = pe[e,r] - p[r]
-        end
-        out[:pebfactreal] = pebfactreal
+    # pebfactreal(e,r): mobile/sluggish endowment basic price relative to the CPI
+    if peb !== nothing && ppriv !== nothing
+        iEMS = [findfirst(==(e), s.ENDW) for e in s.ENDWMS]
+        out[:pebfactreal] = [_relprice(sol, sum(sol.d.EVFB[e,a,r] * peb[e,a,r] for a in 1:nA) /
+                                            sum(sol.d.EVFB[e,:,r]), ppriv[r]) for e in iEMS, r in 1:nR]
     end
 
     # ── Value added composition ───────────────────────────────────────────────
@@ -1463,19 +1475,11 @@ function gtap_derived_v7(sol::GTAPSolutionV7)
         out[:compvalad] = copy(qva_v)
     end
 
-    # ── EV variants ──────────────────────────────────────────────────────────
-    # EV(r): equivalent variation in mn USD (already in export_results, included here too)
+    # ── Equivalent variation ─────────────────────────────────────────────────
     u_v = _get(:u)
     if u_v !== nothing
-        out[:EV] = C.INCOME .* u_v ./ 100.0
-
-        # ueprivev(r): utility elasticity of priv. cons. expenditure for EV
-        out[:ueprivev] = copy(C.UELASPRIV)
-
-        # yev(r) = y (income at base prices used for EV)
-        if y !== nothing
-            out[:yev] = copy(y)
-        end
+        w = _welfare_v7(sol, u_v)
+        out[:EV], out[:ueprivev], out[:yev] = w.EV, w.ueprivev, w.yev
     end
 
     out
@@ -1549,7 +1553,7 @@ function export_results(sol::GTAPSolutionV7, filename::String;
         # EV (mn USD) — kept as legacy column for backward compatibility
         u_v = try get_result_v7(sol, :u) catch; nothing end
         if u_v !== nothing
-            ev = sol.C.INCOME .* u_v ./ 100
+            ev = _welfare_v7(sol, u_v).EV
             for r in 1:length(sol.s.REG)
                 v = round(ev[r], digits = digits)
                 skip_zeros && iszero(v) && continue
@@ -1594,8 +1598,8 @@ function show_results(sol::GTAPSolution)
     p_arr = try get_variable(sol.x_endo, :p, s) catch; nothing end
 
     if u_arr !== nothing
-        # EV[r] = INCOME[r] * u[r] / 100  (million USD at benchmark prices)
-        ev_arr = sol.C.INCOME .* u_arr ./ 100
+        # equivalent variation, million USD (see welfare.jl)
+        ev_arr = _welfare_v62(sol, u_arr).EV
 
         println("  Region              welfare(u)    income(y)    CPI(p)    EV (mn USD)")
         println("  " * "─"^72)
@@ -1725,7 +1729,7 @@ function parse_config(filename::String)
     # Regex for a variable spec: either bracket form  foo[a,b]  or GEMPACK paren form  foo("a","b")
     specre_sq = raw"\w+\[[^\]]+\]"
     specre_gp = raw"\w+\([^)]+\)"
-    specre    = "(?:$specre_sq|$specre_gp)"
+    specre    = "(?:$specre_sq|$specre_gp|" * join(SCALAR_VARS, '|') * ")"
 
     # Convert GEMPACK paren spec  foo("a","b","c")  →  foo[a,b,c]  for uniform downstream handling
     function _norm_spec(s::AbstractString)
@@ -1796,7 +1800,7 @@ function show_results(sol::GTAPSolutionV7)
     p_arr = _get(:p)
 
     if u_arr !== nothing
-        ev_arr = sol.C.INCOME .* u_arr ./ 100
+        ev_arr = _welfare_v7(sol, u_arr).EV
         println("  Region              welfare(u)    income(y)    CPI(p)    EV (mn USD)")
         println("  " * "─"^72)
         for r in 1:length(s.REG)

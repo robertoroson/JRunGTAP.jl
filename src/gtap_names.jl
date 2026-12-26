@@ -184,7 +184,7 @@ function var_domains(s::GTAPSets; lowercase::Bool = true)
         :vgdp        => [R],
         :pgdp        => [R],
         :qgdp        => [R],
-        :pfactreal   => [E, P, R],
+        :pfactreal   => [E, R],
         :compvalad   => [P, R],
         :EV          => [R],
         :ueprivev    => [R],
@@ -271,6 +271,9 @@ function resolve_token(token::String, dim_set::Vector{String},
           (length(dim_set) > 10 ? ", …" : ""))
 end
 
+# Variables without indices: written by name alone, e.g. "pfactwld".
+const SCALAR_VARS = ("pfactwld", "walraslack")
+
 """
     expand_varspec(varspec, domains, known_sets) → Vector{String}
 
@@ -283,6 +286,8 @@ the domain table — numeric specs still work in that case.
 function expand_varspec(varspec::String,
                         domains   ::Dict{Symbol,Vector{Vector{String}}},
                         known_sets::Dict{String,Vector{String}})
+    bare = lowercase(strip(varspec))
+    bare in SCALAR_VARS && return [String(bare)]
     m = match(r"^(\w+)\[([^\]]+)\]$", strip(varspec))
     m === nothing && error("Cannot parse variable spec '$varspec' — expected 'name[i,j,…]'")
 

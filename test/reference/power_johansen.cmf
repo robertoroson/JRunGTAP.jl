@@ -1,0 +1,25 @@
+aux files = C:\runGTAP375\GTAPV7-EP;
+check-on-read elements = warn;
+CPU = yes;
+NDS = yes;
+Extrapolation accuracy file = NO ;
+file GTAPSUM = SUMMARY.har;
+file WELVIEW = DECOMP.har;
+file GTAPVOL = GTAPVOL.har;
+file gtapSETS = sets.har;
+file gtapDATA = basedata.har;
+Updated file gtapDATA = gdata_j.upd;
+file gtapPARM = default.prm;
+Solution file = j;
+Verbal Description = synthetic test;
+Method = Johansen;
+automatic accuracy = no;
+Exogenous pop psaveslack pfactwld profitslack incomeslack endwslack cgdslack tradslack
+  ams atm atf ats atd aosec aoreg afcom afsec afreg afecom afesec afereg aoall afall afeall
+  au dppriv dpgov dpsave to tinc tpreg tm tms tx txs qe qesf del_ctgshr del_rctaxb pemp ;
+Rest endogenous;
+Shock afall("Coal","Mfg","North") = -10;
+Shock aoall("SolarP","South") = 10;
+Shock tms("Gas","North","South") = -5;
+Shock tx("CoalBL","North") = -5;
+Shock aoall("Mfg","South") = 2;

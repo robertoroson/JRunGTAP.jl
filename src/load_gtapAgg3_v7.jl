@@ -14,10 +14,9 @@
 #       the "version 7 model" option, or a hand-assembled v7 data set.
 # =============================================================================
 
-using PyCall
 using Statistics: mean
 
-# Reuse the Python HAR loader from load_gtapAgg3.jl (already initialised).
+# The HAR loader and zip extraction come from load_gtapAgg3.jl.
 # load_har() is already defined in load_gtapAgg3.jl which is included first.
 
 """
@@ -84,12 +83,7 @@ function load_from_zip_v7(zippath::String)
     # Extract to temp dir if zip
     workdir = if using_zip
         td = mktempdir()
-        _init_python(@__DIR__)
-        py"""
-        import zipfile, os
-        with zipfile.ZipFile($zippath) as z:
-            z.extractall($td)
-        """
+        _unzip(zippath, td)
         td
     else
         zippath   # treat as a directory

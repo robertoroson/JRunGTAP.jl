@@ -6,8 +6,8 @@
 #
 # Prerequisites:
 #   • gtap_v62.jl  in the same directory (provides GTAPSets, GTAPData, etc.)
-#   • har_reader.py in the same directory (pure-Python HAR reader)
-#   • Julia packages: PyCall
+#   • har_reader.jl (HAR reader, included here)
+#   • Julia packages: ZipArchives
 #
 # Usage:
 #   include("gtap_v62.jl")
@@ -61,51 +61,42 @@
 #   EFLG       SLUG             (nE,)             Endowment mobility (1=sluggish)
 # =============================================================================
 
-using PyCall
+using ZipArchives: ZipReader, zip_nentries, zip_name, zip_isdir, zip_readentry
 using Statistics: mean
 
-# ── Initialise Python HAR reader ────────────────────────────────────────────
-const _PY_INITIALIZED = Ref(false)
+include("har_reader.jl")
 
-function _init_python(har_reader_dir::String = @__DIR__)
-    if !_PY_INITIALIZED[]
-        pushfirst!(PyVector(pyimport("sys")."path"), har_reader_dir)
-        _PY_INITIALIZED[] = true
+# Extract every file of a zip archive into `dir`, keeping its folder structure.
+function _unzip(zippath::String, dir::String)
+    archive = ZipReader(read(zippath))
+    for i in 1:zip_nentries(archive)
+        zip_isdir(archive, i) && continue
+        parts = split(zip_name(archive, i), ['/', '\\']; keepempty = false)
+        (".." in parts || any(p -> occursin(':', p), parts)) &&
+            error("Unsafe file path in $zippath: $(zip_name(archive, i))")
+        dest = joinpath(dir, parts...)
+        mkpath(dirname(dest))
+        write(dest, zip_readentry(archive, i))
     end
 end
 
 """
-    load_har(path; har_reader_dir=@__DIR__) → Dict{String, Array}
+    load_har(path) → (Dict{String, Any}, Dict{String, Vector{String}})
 
-Read a GEMPACK HAR file via `har_reader.py`.
+Read a GEMPACK HAR file. The second element is empty (kept for compatibility).
 """
-function load_har(path::String; har_reader_dir::String = @__DIR__)
-    _init_python(har_reader_dir)
-    py"""
-    import numpy as _np
-    from har_reader import read_har as _rh
-    _raw, _sets = _rh($path)
-    _num  = {k: v for k, v in _raw.items() if not _np.issubdtype(v.dtype, _np.str_)}
-    _strs = {k: v.tolist() for k, v in _raw.items() if _np.issubdtype(v.dtype, _np.str_)}
-    """
-    arrs = Dict{String, Any}(k => Array(v) for (k, v) in py"_num")
-    strs_from_raw = Dict{String, Vector{String}}(k => Vector{String}(v) for (k, v) in py"_strs")
-    sets_dict     = Dict{String, Vector{String}}(k => Vector{String}(v) for (k, v) in py"_sets")
-    merge!(arrs, strs_from_raw)
-    return arrs, sets_dict
-end
+load_har(path::String) = (read_har(path), Dict{String, Vector{String}}())
 
 # ── Set loading ──────────────────────────────────────────────────────────────
 
 """
-    load_gtapAgg3_sets(set_file; endwc="Capital", har_reader_dir=@__DIR__)
+    load_gtapAgg3_sets(set_file; endwc="Capital")
         → GTAPSets
 """
 function load_gtapAgg3_sets(set_file::String;
-                             endwc::String        = "Capital",
-                             har_reader_dir::String = @__DIR__)
+                             endwc::String        = "Capital")
 
-    s, _ = load_har(set_file; har_reader_dir)
+    s, _ = load_har(set_file)
 
     REG       = String.(vec(s["REG"]))
     COMM      = String.(vec(s["COMM"]))
@@ -125,8 +116,7 @@ end
     load_gtapAgg3(dat_file, par_file, sets;
                   esubva_source = :regional,
                   esubd_source  = :regional,
-                  esubm_source  = :regional,
-                  har_reader_dir = @__DIR__)
+                  esubm_source  = :regional)
         → GTAPData
 
 Map GTAPAgg3 HAR arrays into a GTAPData struct.
@@ -139,11 +129,10 @@ vector, which is what standard GTAP v6.2 uses.
 function load_gtapAgg3(dat_file::String, par_file::String, sets::GTAPSets;
                         esubva_source::Symbol  = :regional,
                         esubd_source::Symbol   = :regional,
-                        esubm_source::Symbol   = :regional,
-                        har_reader_dir::String = @__DIR__)
+                        esubm_source::Symbol   = :regional)
 
-    d, _ = load_har(dat_file; har_reader_dir)
-    p, _ = load_har(par_file; har_reader_dir)
+    d, _ = load_har(dat_file)
+    p, _ = load_har(par_file)
 
     nT = length(sets.TRAD_COMM)    # 65 commodities
     nE = length(sets.ENDW_COMM)    # 5 endowments
@@ -322,23 +311,22 @@ Example:
 """
 function load_gsdf(set_file::String, dat_file::String, par_file::String;
                    endwc::String = "Capital",
-                   har_reader_dir::String = @__DIR__,
                    kwargs...)
 
     println("Loading sets …  $(basename(set_file))")
-    sets = load_gtapAgg3_sets(set_file; endwc, har_reader_dir)
+    sets = load_gtapAgg3_sets(set_file; endwc)
     println("  $(length(sets.REG)) regions  ×  $(length(sets.TRAD_COMM)) commodities  "  *
             "×  $(length(sets.ENDW_COMM)) endowments  ×  $(length(sets.MARG_COMM)) margins")
 
-    present = power_headers_present(load_har(set_file; har_reader_dir)[1],
-                                    load_har(par_file; har_reader_dir)[1])
+    present = power_headers_present(load_har(set_file)[1],
+                                    load_har(par_file)[1])
     if length(present) == length(POWER_HEADERS)
         error("These are GTAP-Power data (headers $(join(present, ", "))), but the run is " *
               "set to GTAP v6.2, which has no energy or electricity nests. Use model = v7.")
     end
 
     println("Loading data …  $(basename(dat_file))")
-    data = load_gtapAgg3(dat_file, par_file, sets; har_reader_dir, kwargs...)
+    data = load_gtapAgg3(dat_file, par_file, sets; kwargs...)
 
     println("Computing derived coefficients …")
     C = compute_derived(data, sets)
@@ -349,7 +337,7 @@ end
 # ── Zip-based loader ────────────────────────────────────────────────────────────
 
 """
-    load_from_zip(zippath; endwc="Capital", har_reader_dir=@__DIR__) → (GTAPSets, GTAPData, NamedTuple)
+    load_from_zip(zippath; endwc="Capital") → (GTAPSets, GTAPData, NamedTuple)
 
 Load GTAP data from a GTAPAgg3 zip archive.  The archive must contain (anywhere
 in its directory tree, case-insensitive):
@@ -361,19 +349,13 @@ in its directory tree, case-insensitive):
 The zip is extracted to a temporary directory that is deleted after loading.
 """
 function load_from_zip(zippath::String;
-                       endwc          ::String = "Capital",
-                       har_reader_dir ::String = @__DIR__)
+                       endwc          ::String = "Capital")
 
     isfile(zippath) || error("Zip file not found: $zippath")
 
     tmpdir = mktempdir()
     try
-        _init_python(har_reader_dir)
-        py"""
-        import zipfile as _zf
-        with _zf.ZipFile($zippath, 'r') as _z:
-            _z.extractall($tmpdir)
-        """
+        _unzip(zippath, tmpdir)
 
         sets_f = _find_in_tree(tmpdir, ["sets.har"])
         dat_f  = _find_in_tree(tmpdir, ["basedata.har"])
@@ -383,7 +365,7 @@ function load_from_zip(zippath::String;
         println("  data    : $(relpath(dat_f,  tmpdir))")
         println("  params  : $(relpath(par_f,  tmpdir))")
 
-        return load_gsdf(sets_f, dat_f, par_f; endwc, har_reader_dir)
+        return load_gsdf(sets_f, dat_f, par_f; endwc)
     finally
         rm(tmpdir; recursive = true, force = true)
     end

@@ -23,6 +23,7 @@ include("gtap_euler_v7.jl")
 include("load_gtapAgg3_v7.jl")
 
 # ── Main solver and runner (defined in RunGTAP.jl source) ────────────────────
+include("welfare.jl")
 include("RunGTAP_core.jl")
 
 # ── Public API ────────────────────────────────────────────────────────────────

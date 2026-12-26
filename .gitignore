@@ -6,6 +6,14 @@
 # Simulation output
 *.csv
 
+# Synthetic test data and reference solutions are part of the repository
+!test/data/*.zip
+!test/reference/*.csv
+
+# Coverage output
+*.cov
+lcov.info
+
 # Python cache
 __pycache__/
 *.pyc
@@ -22,3 +30,6 @@ Manifest.toml
 
 # Claude Code
 .claude/
+
+# Built documentation
+docs/build/

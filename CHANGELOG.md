@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+**Some reported results differ from 0.2.2** (see Fixed).
+
+### Added
+- End-to-end test suite on synthetic data, checked against RunGTAP; no GTAP
+  data needed. CI runs on several Julia versions and reports coverage.
+- Example script `examples/tariff_cut.jl`, which runs on the synthetic data.
+- Documentation site built with Documenter; the README is much shorter.
+- The numeraire and `walraslack` can be written without indices
+  (`shock pfactwld = 2`).
+
+### Fixed
+- **Gragg solutions were inaccurate** (v6.2 and v7): the midpoint slope was
+  applied relative to the wrong level. With a 10% numeraire shock in four steps,
+  prices rose by 9.88%.
+- Equivalent variation (`EV`, `yev`, `ueprivev`) was computed from current
+  income shares instead of the demand system at benchmark prices, as GTAP.TAB
+  does.
+- `pfactreal` and `pebfactreal` used the wrong factor price or consumer price
+  index.
+- v6.2: the capital accumulation equation was wrong in the residual function
+  when Capital is not the first endowment.
+
+### Changed
+- Python is no longer needed: the HAR reader is written in Julia and zip files
+  are read with ZipArchives.jl. PyCall and NumPy are no longer used.
+
 ## 0.2.2 — 2026-12-26
 
 ### Fixed

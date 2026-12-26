@@ -1,0 +1,6 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+JRunGTAP = "9f0a99b9-6531-4a49-bc61-c9ae1bb9c286"
+
+[compat]
+Documenter = "1"
