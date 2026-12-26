@@ -12,7 +12,7 @@ Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 ZipArchives = "49080126-0e18-4c2a-b176-c102e4b3760c"
 
 [compat]
-LinearAlgebra = "1.9"
+LinearAlgebra = "<0.0.1, 1.9"
 Printf = "1.9"
 Serialization = "1.9"
 SparseArrays = "1.9"
