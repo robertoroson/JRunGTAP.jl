@@ -11,11 +11,10 @@ A Julia reimplementation of the **GEMPACK/RunGTAP** workflow for the standard **
 
 ## Installation
 
-JRunGTAP needs Julia 1.9 or later. Add its registry once, then install as usual:
+JRunGTAP needs Julia 1.9 or later and is in the Julia General registry:
 
 ```julia
 using Pkg
-Pkg.Registry.add(url = "https://github.com/robertoroson/JRunGTAPRegistry.git")
 Pkg.add("JRunGTAP")
 ```
 

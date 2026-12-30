@@ -2,17 +2,16 @@
 
 ## Installation
 
-JRunGTAP is distributed via a custom Julia registry. Add the registry once per machine, then install as usual:
+JRunGTAP is in the Julia General registry:
 
 ```julia
 using Pkg
-Pkg.Registry.add(url = "https://github.com/robertoroson/JRunGTAPRegistry.git")
 Pkg.add("JRunGTAP")
 ```
 
-The registry step is a one-time setup. After that, `Pkg.update()` will also pick up future JRunGTAP releases automatically.
+`Pkg.update()` picks up new releases.
 
-If you prefer to install directly from GitHub without adding the registry:
+To install the latest development version from GitHub instead:
 
 ```julia
 Pkg.add(url = "https://github.com/robertoroson/JRunGTAP.jl.git")
