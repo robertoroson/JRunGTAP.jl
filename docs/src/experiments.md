@@ -24,6 +24,8 @@ shock  tm[rice, Japan] = 50.0       # 50 pp tariff on rice imports into Japan
 
 Variable names and index conventions are listed in [`templates/variables.txt`](https://github.com/robertoroson/JRunGTAP.jl/blob/main/templates/variables.txt); closure swaps are described in [Closure swaps (v7)](@ref).
 
+A `shock` or `swap` statement that cannot be read or applied stops the run with an error, so that an experiment never runs without part of what you asked for. GEMPACK forms such as `select from file`, `uniform`, lists of values and `swap a = b` are not supported.
+
 A multi-step solution applies the stated percentage change once: each sub-step takes an equal share of the change in levels, as GEMPACK does.
 
 In v6.2, output technical change is shocked with `ao`. The numeraire is `pfactwld`, and `walraslack` is endogenous (it should solve to zero).

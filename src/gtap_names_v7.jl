@@ -230,6 +230,7 @@ function resolve_config(raw_shocks,
     domains     = var_domains(s)
     normed_user = Dict{String,Vector{String}}(
         lowercase(k) => lowercase.(v) for (k, v) in user_sets)
+    _check_user_sets(normed_user, _model_sets(s))
     known_sets  = merge(_model_sets(s), normed_user)
 
     shocks = Dict{String,Float64}()

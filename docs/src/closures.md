@@ -38,7 +38,7 @@ The set `ACTS` expands to all activities. Named elements, model sets, and user-d
 
 ## Closure swaps (v7)
 
-The standard closure is GTAP's default. Any endogenous variable can be fixed (moved to exogenous) by swapping it with an exogenous variable of the same dimension. The syntax in a `.cfg` file is:
+The `fix_at` value is a percentage change and, like a shock, applies once over all the steps of a multi-step solution. The standard closure is GTAP's default. Any endogenous variable can be fixed (moved to exogenous) by swapping it with an exogenous variable of the same dimension. The syntax in a `.cfg` file is:
 
 ```
 swap <endo_var>[indices] <-> <exo_var>[indices]

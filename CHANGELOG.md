@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.1 — 2027-01-02
+
+**Gragg results, and Euler results with closure swaps, differ from 0.3.0** (see Fixed).
+Johansen results, and Euler results without swaps, are unchanged.
+
+### Fixed
+- Gragg was only first-order accurate, in all model versions: the update of the
+  data between steps dropped the price × quantity term. It is now second order.
+  Euler keeps GEMPACK's update.
+- Closure swaps were wrong in Euler and Gragg solutions (Johansen was correct):
+  a non-zero `fix_at` compounded across steps, and the update of the data between
+  steps read the wrong values for the swapped variables. Results with swaps now
+  agree with RunGTAP.
+- `get_result_v7` returned 0 for a variable solved for through a swap.
+- `Swap(a, b; fix_at = x)` now works as documented.
+
+### Changed
+- A shock or swap that cannot be read or applied now stops the run with an error
+  instead of a warning (or silently): for example `select from file`, `uniform`,
+  lists of values, GEMPACK's `swap a = b`, a shock on an endogenous variable, or
+  a mistyped element in a user-defined set.
+- Several statements on one line of a configuration file are all read.
+
 ## 0.3.0 — 2026-12-26
 
 **Some reported results differ from 0.2.2** (see Fixed).

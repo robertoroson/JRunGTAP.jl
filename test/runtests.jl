@@ -197,6 +197,75 @@ end
     @test isapprox(euler[flow], gragg[flow]; rtol = 0.02)
 end
 
+# Halving the step length must cut the change in a Gragg solution about four
+# times (second order); a first-order scheme only halves it.
+function gragg_order(solve)
+    res = [exported(solve(n)) for n in (2, 4, 8)]
+    keys_ = [k for k in keys(res[1]) if k[1] in ("qo", "qo_prod_cgds", "qxs", "pm", "pds", "u")]
+    change(a, b) = maximum(abs(a[k] - b[k]) for k in keys_)
+    change(res[1], res[2]) / change(res[2], res[3])
+end
+
+@testset "Gragg order of convergence" begin
+    shocks = ["tms[Mfg,North,South]" => -30.0, "tx[Food,North]" => -10.0]
+    @test gragg_order(n -> solve_v7(STANDARD, shocks, :gragg, n)) > 3
+    @test gragg_order(n -> solve_v7(POWER, ["tms[Gas,North,South]" => -30.0,
+        "tx[CoalBL,North]" => -10.0], :gragg, n)) > 3
+    J.load_data(STANDARD)
+    s = J._DATA_CACHE[][1]
+    @test gragg_order(n -> J.run_gtap(experiment(shocks, :gragg, n, s))) > 3
+end
+
+@testset "closure swaps in multi-step solutions" begin
+    s = J.load_data_v7(STANDARD)[1]
+    names = Dict{String,Vector{String}}()
+    shocks = ["tms[Mfg,North,South]" => -10.0]
+    swaps = J.resolve_config(Pair{String,Float64}[],
+        [("qxw[Food,North]", "tx[Food,North]", 25.0), ("qo[Mfg,East]", "aoall[Mfg,East]", -15.0)],
+        names, s)[2]
+    sh = J.resolve_config(shocks, Tuple{String,String,Float64}[], names, s)[1]
+    sol = J.run_gtap_v7(J.gtap_experiment("swap"; shocks = sh, swaps, method = :euler, steps = 6), STANDARD)
+    count, bad = compare(sol, "standard_swap_euler.csv"; skip = APPROXIMATE_IN_MULTISTEP)
+    @test count > 550
+    @test bad == String[]
+
+    # shock a tax, then fix the export volume it gives: the same tax must come back
+    J.load_data(STANDARD)
+    s62 = J._DATA_CACHE[][1]
+    for method in (:euler, :gragg)
+        a = solve_v7(STANDARD, ["tx[Food,North]" => -20.0], method, 6)
+        swap = J.Swap("qxw[1,1]", "tx[1,1]"; fix_at = J.get_result_v7(a, :qxw)[1, 1])
+        b = J.run_gtap_v7(J.gtap_experiment("back"; swaps = [swap], method, steps = 6), STANDARD)
+        @test J.get_result_v7(b, :tx) ≈ -20 atol = 0.02
+
+        a = J.run_gtap(experiment(["txs[Mfg,North,South]" => -20.0], method, 6, s62))
+        swap = J.Swap("qxs[2,1,2]", "txs[2,1,2]"; fix_at = J.get_result(a, :qxs)[2, 1, 2])
+        b = J.run_gtap(J.gtap_experiment("back"; swaps = [swap], method, steps = 6))
+        @test J.get_result(b, :txs) ≈ -20 atol = 0.02
+    end
+end
+
+@testset "shocks that cannot be applied stop the run" begin
+    parse(text) = (f = tempname() * ".cmf"; write(f, text); J.parse_config(f))
+    for bad in ("Shock tms = select from file x.shk header \"TMS\";",
+                "Shock aoall(\"Svc\",\"East\") = uniform 5;",
+                "Shock tpreg = 5 3 2;",
+                "Shock tpreg(\"South\")\n  = 5;",
+                "swap qo(\"Food\",\"North\") = aoall(\"Food\",\"North\");")
+        @test_throws ErrorException parse(bad)
+    end
+    raw = parse("Shock tpreg(\"South\") = 5.; Shock tx(\"Food\",\"North\") = -.5;")[3]
+    @test last.(raw) == [5.0, -0.5]
+
+    s = J.load_data_v7(STANDARD)[1]
+    # an endogenous variable cannot be shocked
+    @test_throws ErrorException J.run_gtap_v7(
+        experiment(["qo[Food,North]" => 1.0], :johansen, 1, s), STANDARD)
+    # a mistyped element in a user-defined set
+    @test_throws ErrorException J.resolve_config(["tpreg[mine]" => 1.0],
+        Tuple{String,String,Float64}[], Dict("mine" => ["South", "Nroth"]), s)
+end
+
 @testset "configuration files and closure swaps" begin
     cfg = tempname() * ".cfg"
     write(cfg, """

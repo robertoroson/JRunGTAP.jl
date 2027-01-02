@@ -12,10 +12,11 @@
 Apply the sub-step solution `dx` (NamedTuple indexed by variable name) to the
 level-value arrays in `d` and return an updated GTAPDataV7.
 
-All value flows V are updated as  V_new = V_old × (1 + (dP + dQ) / 100)
+All value flows V are updated as  V_new = V_old × (1 + (dP + dQ) / 100), or,
+with `product = true` (used by Gragg), V_old × (1 + dP/100) × (1 + dQ/100),
 where dP and dQ are the relevant price and quantity % changes.
 """
-function update_data_euler_v7(d::GTAPDataV7, dx, s::GTAPSetsV7)
+function update_data_euler_v7(d::GTAPDataV7, dx, s::GTAPSetsV7; product::Bool=false)
     nC = length(s.COMM); nA = length(s.ACTS); nR = length(s.REG)
     nE = length(s.ENDW); nM = length(s.MARG)
     nEM= length(s.ENDWM); nES= length(s.ENDWS)
@@ -24,7 +25,10 @@ function update_data_euler_v7(d::GTAPDataV7, dx, s::GTAPSetsV7)
     iE(x)  = findfirst(==(x), s.ENDW)::Int
     iEMS(x)= findfirst(==(x), s.ENDWMS)::Int
 
-    scl(dP, dQ) = (1.0 + (dP + dQ) / 100.0)
+    # Euler follows GEMPACK (1 + p + q). Gragg needs the exact product: dropping
+    # the p·q term at every step makes it only first-order accurate.
+    scl(dP, dQ) = product ? (1.0 + dP / 100.0) * (1.0 + dQ / 100.0) :
+                            (1.0 + (dP + dQ) / 100.0)
 
     # ── Make matrix ────────────────────────────────────────────────────────
     MAKES_new = copy(d.MAKES)

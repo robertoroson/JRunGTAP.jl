@@ -18,7 +18,8 @@ struct Swap
     exog_in  :: String    # currently exogenous  → moves to endogenous
     fix_at   :: Float64   # value to fix endo_out at (default 0.0 = no % change)
 end
-Swap(endo_out::String, exog_in::String) = Swap(endo_out, exog_in, 0.0)
+Swap(endo_out::String, exog_in::String; fix_at::Real = 0.0) =
+    Swap(endo_out, exog_in, fix_at)
 
 """
     GTAPExperiment
@@ -285,11 +286,12 @@ function run_gtap_v7(exp::GTAPExperiment, zippath::String;
                      for (k, v) in pairs(make_exog_zero_v7(s)))
     for (key, val) in exp.shocks
         m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key))
-        m === nothing && (@warn "Cannot parse shock '$key'"; continue)
+        m === nothing && error("Cannot parse shock '$key'")
         fn = get(_V7_TECH_ALIASES, Symbol(m[1]), Symbol(m[1]))
         idxs = parse.(Int, split(m[2], ','))
-        haskey(exog_dict, fn) ? exog_dict[fn][idxs...] = val :
-            @warn "Shock field '$fn' not in v7 exogenous bundle"
+        haskey(exog_dict, fn) || error("Cannot shock '$key': '$fn' is not an exogenous " *
+            "variable. To fix an endogenous variable, swap it and use fix_at.")
+        exog_dict[fn][idxs...] = val
     end
     scalars = (:pfactwld, :walraslack)
     exog = NamedTuple(k => (k in scalars ? exog_dict[k][1] : exog_dict[k])
@@ -334,6 +336,41 @@ function _change_flags(specs, offsets, n)
     flags
 end
 
+# Closure swaps in one sub-step: `fix_at` is split into level increments, like a shock.
+_step_swaps(swaps, np, done) = Swap[Swap(sw.endo_out, sw.exog_in;
+    fix_at = startswith(sw.endo_out, "del_") ? sw.fix_at / np :
+             _step_pct(sw.fix_at, np, done)) for sw in swaps]
+
+# Column j of a swapped system holds the change of the variable swapped IN. The
+# data update needs the swapped-OUT variable there (its fixed value), and takes
+# the swapped-in one from the exogenous variables.
+function _endo_for_update(dx, swap_out)
+    out = copy(dx)
+    for (j, (_, fix)) in swap_out
+        out[j] = fix
+    end
+    out
+end
+
+function _exog_for_update_v7(exog, dx, swap_in)
+    isempty(swap_in) && return exog
+    ex = Dict{Symbol,Any}(k => (v isa Number ? v : copy(v)) for (k, v) in pairs(exog))
+    for (j, spec) in swap_in
+        name, idxs = _parse_varspec(spec)
+        name = get(_V7_TECH_ALIASES, name, name)
+        ex[name] isa Number ? (ex[name] = dx[j]) : (ex[name][idxs...] = dx[j])
+    end
+    NamedTuple{keys(exog)}(Tuple(ex[k] for k in keys(exog)))
+end
+
+# After a swap, column j is an ordinary change only if the swapped-in variable is one.
+function _swap_flags!(flags, swap_in)
+    for (j, spec) in swap_in
+        flags[j] = startswith(spec, "del_")
+    end
+    flags
+end
+
 function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0)
     n       = n_endog_v7(s)
     x_level = ones(n)
@@ -356,8 +393,8 @@ function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0
         A_cur = build_A_v7_analytical(d_cur, s, C_cur)
         b_cur = -F_core_v7(zeros(n), exog, d_cur, s, C_cur)
         if size(A_cur, 1) > n; A_cur = A_cur[1:n, :]; b_cur = b_cur[1:n]; end
-        A_eff, b_eff, _, _ = apply_swaps_v7(A_cur, b_cur, swaps, d_cur, s, C_cur;
-                                             fix_scale=1.0/steps, verbose=false)
+        A_eff, b_eff, swap_in, swap_out = apply_swaps_v7(A_cur, b_cur,
+            _step_swaps(swaps, steps, step - 1), d_cur, s, C_cur; verbose=false)
         if step == 1
             lu_fact = lu(A_eff)
             dx = lu_fact \ b_eff
@@ -366,7 +403,8 @@ function _euler_solve_v7(shocks, swaps, steps, d0::GTAPDataV7, s::GTAPSetsV7, C0
         end
 
         x_level .*= (1 .+ dx ./ 100)
-        d_cur = update_data_euler_v7(d_cur, unpack_endo_v7(dx, exog, s), s)
+        d_cur = update_data_euler_v7(d_cur, unpack_endo_v7(_endo_for_update(dx, swap_out),
+            _exog_for_update_v7(exog, dx, swap_in), s), s)
         C_cur = compute_derived_v7(d_cur, s)
     end
     println("\r  done ($steps steps).   ")
@@ -402,8 +440,9 @@ function _gragg_pass_v7(shocks, swaps, np::Int, d0::GTAPDataV7, s::GTAPSetsV7, C
         A_cur = build_A_v7_analytical(d_cur, s, C_cur)
         b1    = -F_core_v7(zeros(n), exog_sub, d_cur, s, C_cur)
         if size(A_cur,1) > n; A_cur = A_cur[1:n,:]; b1 = b1[1:n]; end
-        A1, b1e, _, _ = apply_swaps_v7(A_cur, b1, swaps, d_cur, s, C_cur;
-                                        fix_scale=1.0/np, verbose=false)
+        step_swaps = _step_swaps(swaps, np, step - 1)
+        A1, b1e, swap_in, swap_out = apply_swaps_v7(A_cur, b1, step_swaps, d_cur, s, C_cur;
+                                                     verbose=false)
         if step == 1
             lu_fact = lu(A1)
             k1 = lu_fact \ b1e
@@ -411,21 +450,24 @@ function _gragg_pass_v7(shocks, swaps, np::Int, d0::GTAPDataV7, s::GTAPSetsV7, C
             k1 = _refine_solve(lu_fact, A1, b1e)
         end
 
-        dx_half = unpack_endo_v7(k1 ./ 2, map(x -> x isa Number ? x/2 : x ./ 2, exog_sub), s)
-        d_mid   = update_data_euler_v7(d_cur, dx_half, s)
+        exog_k1 = _exog_for_update_v7(exog_sub, k1, swap_in)
+        dx_half = unpack_endo_v7(_endo_for_update(k1, swap_out) ./ 2,
+                                 map(x -> x isa Number ? x/2 : x ./ 2, exog_k1), s)
+        d_mid   = update_data_euler_v7(d_cur, dx_half, s; product=true)
         C_mid   = compute_derived_v7(d_mid, s)
 
         A_mid = build_A_v7_analytical(d_mid, s, C_mid)
         b2    = -F_core_v7(zeros(n), exog_mid, d_mid, s, C_mid)
         if size(A_mid,1) > n; A_mid = A_mid[1:n,:]; b2 = b2[1:n]; end
-        A2, b2e, _, _ = apply_swaps_v7(A_mid, b2, swaps, d_mid, s, C_mid;
-                                        fix_scale=1.0/np, verbose=false)
+        A2, b2e, _, _ = apply_swaps_v7(A_mid, b2, _step_swaps(swaps, np, step - 0.5),
+                                        d_mid, s, C_mid; verbose=false)
         k2 = _midpoint_step(k1, _refine_solve(lu_fact, A2, b2e),
-                            _change_flags(_endo_specs_v7(s), endo_offsets_v7(s), n))
+                            _swap_flags!(_change_flags(_endo_specs_v7(s), endo_offsets_v7(s), n), swap_in))
 
         x_level .*= (1 .+ k2 ./ 100)
-        dx_full  = unpack_endo_v7(k2, exog_sub, s)
-        d_cur    = update_data_euler_v7(d_cur, dx_full, s)
+        dx_full  = unpack_endo_v7(_endo_for_update(k2, swap_out),
+                                  _exog_for_update_v7(exog_sub, k2, swap_in), s)
+        d_cur    = update_data_euler_v7(d_cur, dx_full, s; product=true)
         C_cur    = compute_derived_v7(d_cur, s)
     end
     x_level
@@ -479,6 +521,11 @@ function get_result_v7(sol::GTAPSolutionV7, name::Symbol)
             arr[j - off[name] + 1] = fix_val
         end
         return arr
+    end
+    hits = [(j, spec) for (j, spec) in sol.swap_in if _parse_varspec(spec)[1] == name]
+    if !isempty(hits)
+        length(hits) == 1 && return sol.x_endo[hits[1][1]]
+        return Dict(spec => sol.x_endo[j] for (j, spec) in hits)
     end
     for (_, (spec_out, fix_val)) in sol.swap_out
         nm_out, _ = _parse_varspec(spec_out)
@@ -661,10 +708,11 @@ function run_gtap(exp::GTAPExperiment; rebuild_jacobian = false)
                      for (k, v) in pairs(make_exog_zero(s)))
     for (key, val) in exp.shocks
         m = match(r"^(\w+)\[([0-9,]+)\]$", _indexed(key))
-        m === nothing && (@warn "Cannot parse shock '$key'"; continue)
+        m === nothing && error("Cannot parse shock '$key'")
         fn = Symbol(m[1]); idxs = parse.(Int, split(m[2], ','))
-        haskey(exog_dict, fn) ? exog_dict[fn][idxs...] = val :
-            @warn "Shock field '$fn' not in exogenous bundle"
+        haskey(exog_dict, fn) || error("Cannot shock '$key': '$fn' is not an exogenous " *
+            "variable. To fix an endogenous variable, swap it and use fix_at.")
+        exog_dict[fn][idxs...] = val
     end
     scalars = (:pfactwld, :walraslack)
     exog = NamedTuple(k => (k in scalars ? exog_dict[k][1] : exog_dict[k])
@@ -735,8 +783,8 @@ function _euler_solve(shocks, swaps, steps, d0::GTAPData, s::GTAPSets, C0)
 
         A_cur = build_A_analytical(d_cur, s, C_cur)
         b_cur = -F_core(zeros(n), exog, d_cur, s, C_cur)
-        A_eff, b_eff, _, _ = apply_swaps(A_cur, b_cur, swaps, d_cur, s, C_cur;
-                                          fix_scale=1.0/steps, verbose=false)
+        A_eff, b_eff, _, swap_out = apply_swaps(A_cur, b_cur,
+            _step_swaps(swaps, steps, step - 1), d_cur, s, C_cur; verbose=false)
         if step == 1
             lu_fact = lu(A_eff)
             dx = lu_fact \ b_eff
@@ -745,7 +793,7 @@ function _euler_solve(shocks, swaps, steps, d0::GTAPData, s::GTAPSets, C0)
         end
 
         x_level .*= (1 .+ dx ./ 100)
-        d_cur = update_data_euler(d_cur, dx, s)
+        d_cur = update_data_euler(d_cur, _endo_for_update(dx, swap_out), s)
         C_cur = compute_derived(d_cur, s)
     end
 
@@ -784,8 +832,8 @@ function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
 
         A_cur = build_A_analytical(d_cur, s, C_cur)
         b1    = -F_core(zeros(n), exog_sub, d_cur, s, C_cur)
-        A1, b1e, _, _ = apply_swaps(A_cur, b1, swaps, d_cur, s, C_cur;
-                                     fix_scale=1.0/np, verbose=false)
+        A1, b1e, swap_in, swap_out = apply_swaps(A_cur, b1, _step_swaps(swaps, np, step - 1),
+                                                  d_cur, s, C_cur; verbose=false)
         if step == 1
             lu_fact = lu(A1)
             k1 = lu_fact \ b1e
@@ -793,18 +841,18 @@ function _gragg_pass(shocks, swaps, np::Int, d0::GTAPData, s::GTAPSets, C0;
             k1 = _refine_solve(lu_fact, A1, b1e)
         end
 
-        d_mid = update_data_euler(d_cur, k1 ./ 2, s)
+        d_mid = update_data_euler(d_cur, _endo_for_update(k1, swap_out) ./ 2, s; product=true)
         C_mid = compute_derived(d_mid, s)
 
         A_mid = build_A_analytical(d_mid, s, C_mid)
         b2    = -F_core(zeros(n), exog_mid, d_mid, s, C_mid)
-        A2, b2e, _, _ = apply_swaps(A_mid, b2, swaps, d_mid, s, C_mid;
-                                     fix_scale=1.0/np, verbose=false)
+        A2, b2e, _, _ = apply_swaps(A_mid, b2, _step_swaps(swaps, np, step - 0.5),
+                                     d_mid, s, C_mid; verbose=false)
         k2 = _midpoint_step(k1, _refine_solve(lu_fact, A2, b2e),
-                            _change_flags(_endo_specs(s), endo_offsets(s)[2], n))
+                            _swap_flags!(_change_flags(_endo_specs(s), endo_offsets(s)[2], n), swap_in))
 
         x_level .*= (1 .+ k2 ./ 100)
-        d_cur = update_data_euler(d_cur, k2, s)
+        d_cur = update_data_euler(d_cur, _endo_for_update(k2, swap_out), s; product=true)
         C_cur = compute_derived(d_cur, s)
     end
 
@@ -1725,7 +1773,7 @@ function parse_config(filename::String)
     model      = endswith(lowercase(filename), ".cmf") || endswith(lowercase(filename), ".exp") ? :v7 : :v62
 
     # Regex for a numeric value (int or float, optional sign/exponent)
-    numre = raw"[+-]?[0-9]*\.?[0-9]+(?:[eE][+-]?\d+)?"
+    numre = raw"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
     # Regex for a variable spec: either bracket form  foo[a,b]  or GEMPACK paren form  foo("a","b")
     specre_sq = raw"\w+\[[^\]]+\]"
     specre_gp = raw"\w+\([^)]+\)"
@@ -1739,13 +1787,17 @@ function parse_config(filename::String)
         "$(m2[1])[$args]"
     end
 
+    # One entry per statement: comments removed, then split at ";"
+    statements = Tuple{Int,String}[]
     for (lineno, raw) in enumerate(eachline(filename))
-        # Strip GEMPACK-style ! comments AND ; terminators
-        line = strip(split(split(raw, '!')[1], ';')[1])
-        # Also strip # comments (Julia/cfg style)
-        line = strip(split(line, '#')[1])
-        isempty(line) && continue
+        # Strip GEMPACK-style ! comments and # comments (Julia/cfg style)
+        text = split(split(raw, '!')[1], '#')[1]
+        for stmt in split(text, ';')
+            isempty(strip(stmt)) || push!(statements, (lineno, String(strip(stmt))))
+        end
+    end
 
+    for (lineno, line) in statements
         if (m = match(r"^\s*model\s*=\s*(\w+)"i, line)) !== nothing
             mv = lowercase(m[1])
             mv in ("v62", "v7") ||
@@ -1768,12 +1820,18 @@ function parse_config(filename::String)
                        for e in split(m[2], ',')]
             user_sets[setname] = filter(!isempty, elems)
 
-        elseif (m = match(Regex("^\\s*shock\\s+($specre)\\s*=\\s*($numre)", "i"), line)) !== nothing
+        elseif (m = match(Regex("^\\s*shock\\s+($specre)\\s*=\\s*($numre)\\s*\$", "i"), line)) !== nothing
             push!(raw_shocks, _norm_spec(m[1]) => parse(Float64, m[2]))
 
-        elseif (m = match(Regex("^\\s*swap\\s+($specre)\\s*<->\\s*($specre)(?:\\s+fix_at\\s*=\\s*($numre))?", "i"), line)) !== nothing
+        elseif (m = match(Regex("^\\s*swap\\s+($specre)\\s*<->\\s*($specre)(?:\\s+fix_at\\s*=\\s*($numre))?\\s*\$", "i"), line)) !== nothing
             fix_at = m[3] !== nothing ? parse(Float64, m[3]) : 0.0
             push!(raw_swaps, (_norm_spec(m[1]), _norm_spec(m[2]), fix_at))
+
+        elseif occursin(r"^(?:shock|swap)\b"i, line)
+            # Running without it would silently give results for another experiment
+            error("Line $lineno of $filename: cannot read '$line'.\n" *
+                  "  Supported forms:  shock var(...) = number\n" *
+                  "                    swap var1(...) <-> var2(...) [fix_at = number]")
 
         elseif match(r"^\s*(?:cpu|nds|extrapolation|aux\s+files?|file\s|updated\s+file|solution\s+file|verbal\s+description|subintervals?|exogenous|rest\s+endogenous|!|@)"i, line) !== nothing ||
                !occursin('=', line)

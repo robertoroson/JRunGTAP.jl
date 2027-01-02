@@ -313,6 +313,21 @@ function expand_varspec(varspec::String,
      for combo in Iterators.product(idx_lists...)]
 end
 
+# A mistyped element would drop out of a shock without notice: every element of a
+# user-defined set must belong to one of the model's sets.
+function _check_user_sets(user_sets, model_sets)
+    elements = Set{String}()
+    for v in values(model_sets)
+        union!(elements, lowercase.(v))
+    end
+    for (name, members) in user_sets
+        isempty(members) && error("Set '$name' is empty")
+        bad = [m for m in members if !(m in elements)]
+        isempty(bad) ||
+            error("Set '$name': no element called $(join(bad, ", ")) in the data")
+    end
+end
+
 # ── High-level expanders ──────────────────────────────────────────────────────
 
 """
@@ -335,6 +350,7 @@ function resolve_config(raw_shocks,
     # model sets are already lowercase; user sets may have mixed case.
     normed_user = Dict{String,Vector{String}}(
         lowercase(k) => lowercase.(v) for (k, v) in user_sets)
+    _check_user_sets(normed_user, _model_sets(s))
     known_sets = merge(_model_sets(s), normed_user)   # user sets override model sets
 
     # ── Shocks ────────────────────────────────────────────────────────────────

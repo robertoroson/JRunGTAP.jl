@@ -22,7 +22,8 @@ following the `Update` statements of GTAP.TAB. Market-value flows use market
 prices (pm, pim, pmes); agent-value flows use agent prices. Elasticities and CDE
 expansion/substitution parameters are held constant.
 """
-function update_data_euler(d::GTAPData, dx::Vector{Float64}, s::GTAPSets)
+function update_data_euler(d::GTAPData, dx::Vector{Float64}, s::GTAPSets;
+                           product::Bool=false)
 
     nT = length(s.TRAD_COMM); nE = length(s.ENDW_COMM); nR = length(s.REG)
     nP = length(s.PROD_COMM); nM = length(s.MARG_COMM)
@@ -44,7 +45,10 @@ function update_data_euler(d::GTAPData, dx::Vector{Float64}, s::GTAPSets)
     pfob, pcif, pms, pt = gv(:pfob), gv(:pcif), gv(:pms), gv(:pt)
     pmes_slug          = gv(:pmes_slug)
 
-    u(v, dP, dQ) = v * (1 + (dP + dQ) / 100)
+    # Euler follows GEMPACK (1 + p + q). Gragg needs the exact product: dropping
+    # the p·q term at every step makes it only first-order accurate.
+    u(v, dP, dQ) = product ? v * (1 + dP / 100) * (1 + dQ / 100) :
+                             v * (1 + (dP + dQ) / 100)
 
     # ── Trade ───────────────────────────────────────────────────────────────
     VXMD = [u(d.VXMD[i,r,ss], pm[i,r],       qxs[i,r,ss]) for i in 1:nT, r in 1:nR, ss in 1:nR]
